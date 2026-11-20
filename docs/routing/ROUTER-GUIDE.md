@@ -43,6 +43,14 @@ expansion and search caps are shared across every net and width attempt (see
 terminal islands to count as progress. Budget exhaustion returns nonzero and
 any generated copper is partial, not a completed route.
 
+When a net stays split, read its `blocked` report in the handroute JSON (or run
+`ohmai layout why-blocked --net NET`). It names the obstacles in the way (via
+packing, foreign via/track, pad, net-class clearance, zone/keepout, board edge)
+and lists confirmed unblocks. Rehome foreign vias/tracks yourself, apply in-band
+part moves with `--apply-unblock`, and ask the owner only for `owner_question`
+items (see [LAYOUT.md](../LAYOUT.md#blocked-routes-and-autonomy-bands-ohmai-layout-why-blocked)).
+Do not re-run the same route unchanged: that counts against the 3-try cap.
+
 Island counts (`initial_islands` / `predicted_islands`) are meant to match
 KiCad connectivity on the stored fill, including custom pads and inner-layer
 pours. Refill first if the pours are stale. Do not treat a dry-run prediction

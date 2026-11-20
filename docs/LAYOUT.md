@@ -68,6 +68,7 @@ Per-run log template: [routing/FREEROUTING-RUNS.md](routing/FREEROUTING-RUNS.md)
 - `ohmai layout autoroute [--opt-passes 2] [--timeout 00:10:00]` (hard 3-try router cap on any fixed placement)
 - `ohmai layout pour [--net NET --layer LAYER] [--staged | --board PCB] [--section x=MM|y=MM] [--width-at X,Y]`
 - `ohmai layout handroute route --nets NET1,NET2 [--budget-seconds 60] [--max-total-expand 2500000] [--max-searches 128] [--staged]`
+- `ohmai layout why-blocked --net NET [--from REF[.PAD]|X,Y] [--to ...] [--board PCB | --staged] [--include-ics] [--apply-unblock [--dry-run]]`
 
 ### Autoroute fixed-copper normalization
 
@@ -87,6 +88,88 @@ and `max_searches`; `max_expand` remains the individual-search cap. A path must
 join at least two terminal islands to count as progress. JSON reports exhaustion,
 stop reasons, unattempted nets, searches and expansions. Budget exhaustion returns
 nonzero and any generated copper is partial, not a completed route.
+
+### Blocked routes and autonomy bands (`ohmai layout why-blocked`)
+
+When handroute leaves a net split, `route` adds a `blocked` object per net (at most
+`handroute.diagnose_nets`, default 4; 0 turns it off), and `ohmai layout why-blocked --net NET`
+gives the same report on demand. It is read-only and needs no KiCad.
+
+How it works: it rebuilds the obstacle raster handroute used (same clearance growth, at the
+narrowest width handroute tries), floods the reachable area of each island and picks the
+closest split pair (or `--from`/`--to`). The blocked cells on the edge of each side nearest
+the other side are the frontier. Every obstacle covering frontier cells is reported with its
+net, ref/pad, coordinates, clearance and categories:
+
+| category | meaning |
+|---|---|
+| `via_packing` | a foreign via's hole-to-hole / clearance ring blocks the via sites a layer change needs |
+| `foreign_via`, `foreign_track` | foreign copper blocks track cells |
+| `pad` | a foreign pad (with `ref` and `pad`) |
+| `netclass_clearance` | the clearance used comes from a net class or footprint rule above Default |
+| `via_site_blocked` | a pad or track blocks only via sites, not tracks |
+| `zone`, `keepout`, `board_edge` | a foreign pour, an unfilled zone outline, the edge clearance |
+
+Unblock candidates are kept only when a reachability re-check confirms they open a path:
+rehome one foreign via or track segment (or a pair, when no single one is enough), or move
+one part by 0.25 / 0.5 / 0.75 mm in a cardinal direction (passives by default;
+`--include-ics` adds other parts, slower). A move must also pass a local check: no new
+courtyard overlap, board edge or pad-to-copper clearance violation. Cost ranks them:
+via 1.0, track 1.5 + 0.2 per mm, part move 1.0 + 2 per mm + 0.5 per attached copper item.
+Reachability ignores the A* budget and the spacing between the route's own vias, so
+`status: reachable` means budget, width or own-via pitch, not foreign copper.
+
+Each candidate carries an `autonomy` value:
+
+- `agent`: rehoming another net's copper is routing work; the agent does it (rip, re-route).
+- `in_band`: a part move inside the project's band (below). The agent may apply it.
+- `needs_rip`: in band, but the part has attached copper; rip it first, then retry.
+- `owner_question`: outside the band; `owner_question` holds the full question text.
+
+If nothing small works, the report lists `agent_options` (regional rip-up, `--include-ics`,
+other island pairs) and `escalate_if_agent_options_fail` with the owner-level options
+(clearance exception, via-in-pad, larger placement change). `owner_questions` is empty
+whenever the agent still has something it can do itself.
+
+Autonomy bands live in `hardware/layout.yaml` and are off by default:
+
+```yaml
+autonomous_moves:
+  passives_mm: 0.5          # max move for R/C/L/FB (0 = off, every move is an owner question)
+  ics_mm: 0.0               # max move for U/IC/Q; other parts (connectors, switches) are never in band
+  require_decision_log: true
+  passive_prefixes: [R, C, L, FB]
+  ic_prefixes: [U, IC, Q]
+  steps: [0.25, 0.5, 0.75]  # candidate move sizes, mm (max 2.0)
+```
+
+`ohmai layout why-blocked --net NET --apply-unblock` applies the best `in_band` move only.
+It re-runs the local check, writes a `footprint.move` change list and applies it through
+`ohmai layout apply-changes` (native refill, DRC guard, rollback; `--dry-run` validates
+without writing). On success it appends a `D-NNN` entry to `docs/decisions.md` ("Decided by:
+agent, within the owner-set autonomy band", with a machine-readable `ohmai-decision` comment)
+and returns `apply.summary`, one line to paste into the phase report. Anything else is not
+applied: IC moves beyond `ics_mm`, bigger moves, clearance exceptions and via-in-pad stay
+owner questions. `--no-native` skips KiCad (local check only, no refill); use it only where
+KiCad is missing and refill/DRC afterwards.
+
+Example (trimmed):
+
+```json
+{"net": "SIG", "status": "blocked", "islands": 2, "track_width_mm": 0.15,
+ "pair": {"from": {"island": 0, "at": [103.0, 110.0]}, "to": {"island": 1, "at": [117.0, 110.0]}, "gap_mm": 13.4},
+ "by_category": {"foreign_track": 2, "pad": 2},
+ "frontier": {"from": {"cells": 96, "closest_gap_mm": 0.55, "at": [109.725, 107.725], "blocked": "track on F.Cu"}},
+ "blockers": [{"id": 1, "kind": "pad", "net": "N1", "ref": "C1", "pad": "1", "at": [110.0, 110.55],
+               "clearance_mm": 0.1, "categories": ["pad"], "frontier_cells": 41, "gap_to_other_side_mm": 0.602,
+               "sides": ["from", "to"]}],
+ "candidates": [{"rank": 1, "action": "move_part", "ref": "C1", "class": "passive", "from": [110.0, 110.25],
+                 "to": [110.75, 110.25], "vector_mm": [0.75, 0.0], "distance_mm": 0.75, "attached_copper": [],
+                 "confirmed": true, "local_check": "pass", "cost": 2.5, "autonomy": "in_band",
+                 "how": "ohmai layout why-blocked --net SIG --apply-unblock (native refill/DRC via apply-changes)"},
+                {"rank": 2, "action": "rehome_track", "net": "WALL", "cost": 3.27, "autonomy": "agent"}],
+ "owner_questions": []}
+```
 
 ### Fanout selection and protected areas
 

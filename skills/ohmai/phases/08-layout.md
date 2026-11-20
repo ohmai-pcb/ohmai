@@ -64,6 +64,19 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
      `ohmai check placement` before routing again.
    - Use `--staged` on `ohmai layout {fit,fanout,pour,handroute}` to dry-run changes on a temporary `.kicad_pcb` copy
      before overwriting the working board.
+   - **Blocked nets: diagnose, fix in band, escalate only out of band.** When handroute leaves a net split, read
+     its `blocked` report (or run `ohmai layout why-blocked --net NET --json`). Work the candidates in rank order:
+     - `agent`: rip and re-route the named foreign via/track yourself (another net's routing is your job).
+     - `in_band`: run `ohmai layout why-blocked --net NET --apply-unblock`. It applies the move through
+       `apply-changes` (native refill/DRC, rollback) and writes the D-entry in `docs/decisions.md`. Paste its
+       `apply.summary` line into the phase report / STATUS.md. Do not ask the owner about in-band moves.
+     - `needs_rip`: rip the part's attached copper, re-run `--apply-unblock`, then re-route that part's nets.
+     - `owner_question`: collect these; ask them one at a time per section 3b of the skill, batched at a natural
+       stop, not one question per net. If the report has `agent_options` instead, try those first (regional
+       rip-up, `--include-ics`, other island pairs) and only then use `escalate_if_agent_options_fail`.
+     - The band is the owner's decision: `autonomous_moves` in `hardware/layout.yaml` is off (0 mm) until the
+       owner sets it. Propose a band once (for example passives 0.5 mm, ICs 0) at the start of routing instead of
+       asking about each move. Never self-grant a band, a clearance exception or via-in-pad.
 5. **Copper pours & plane continuity / neck-width check**:
    - Run `ohmai layout pour` (or verify via `ohmai check layout` / `ohmai check placement`). Every configured power/ground
      pour is checked with `pourgeom` for `pieces == 1` (zero islands) and `min_neck >= threshold`, reporting the exact

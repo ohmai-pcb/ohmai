@@ -4,6 +4,26 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
+## Unreleased (0.3)
+
+- `ohmai layout why-blocked --net NET [--from/--to REF[.PAD]|X,Y] [--board PCB | --staged]`: read-only
+  diagnosis of a split net. It rebuilds the handroute obstacle raster, floods each island and names the
+  obstacles on the closest frontier by category (via packing, foreign via/track, pad, net-class clearance,
+  zone/keepout, board edge) with nets, refs and coordinates. Unblock candidates (rehome one or two foreign
+  vias/tracks, or move one part 0.25/0.5/0.75 mm in a cardinal direction, passives by default) are kept only
+  when a reachability re-check confirms them and moves pass a local clearance/courtyard check.
+- `handroute route` adds the same report as `blocked` for nets it leaves split (`handroute.diagnose_nets`,
+  default 4; 0 turns it off). The handroute obstacle raster moved to `layout/obstacles.py` unchanged
+  (identical free/via arrays on a real board).
+- Autonomy bands: `autonomous_moves` in `hardware/layout.yaml` (`passives_mm`, `ics_mm`,
+  `require_decision_log`, prefixes, steps). Default 0 mm: off, every move stays an owner question. Each
+  candidate carries `autonomy: agent | in_band | needs_rip | owner_question`; out-of-band moves carry the
+  owner question text. `--apply-unblock [--dry-run]` applies the best in-band move through `apply-changes`
+  (native refill/DRC with rollback), appends a `D-NNN` entry to `docs/decisions.md` and returns a summary
+  line for the phase report. `--no-native` is a local-check-only fallback.
+- Layout phase procedure and router guide: agents fix in-band items themselves and escalate only
+  out-of-band ones, batched.
+
 ## 0.2.0 (unreleased)
 
 The `v0.2.0` tag is created at release; until then the install lines that pin `@v0.2.0` do not resolve.

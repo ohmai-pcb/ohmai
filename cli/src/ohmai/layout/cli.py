@@ -260,10 +260,63 @@ def cmd_handroute(a) -> int:
             print(f"handroute {a.action}: routed {len(res['routed_nets'])} net(s), {res['segments_added']} segment(s)")
             if res.get("budget_exhausted"):
                 print(f"handroute stopped: {res['budget_exhausted']} (partial, not complete)", file=sys.stderr)
+            if res.get("blocked"):
+                from ohmai.layout import blocked
+
+                for rep in res["blocked"].values():
+                    print(blocked.format_text(rep) if "error" not in rep else
+                          f"why-blocked {rep['net']}: diagnosis failed: {rep['error']}")
             if res.get("proposal_rejected"):
                 print("handroute rejected: native DRC found narrow connections, illegal copper or worse nets; no copper written",
                       file=sys.stderr)
     return 1 if res.get("budget_exhausted") or res.get("proposal_rejected") else 0
+
+
+def cmd_why_blocked(a) -> int:
+    from ohmai.layout import blocked
+
+    p = _project()
+    cfg = _cfg(p, a)
+    if a.board and a.apply_unblock:
+        print("ohmai layout why-blocked: --apply-unblock works on the project board only (drop --board)", file=sys.stderr)
+        return 2
+    staged = _resolve_staged(p, cfg, getattr(a, "staged", None))
+    if a.board:
+        cfg["board"] = str(Path(a.board).resolve())
+    elif staged is not None:
+        if a.apply_unblock:
+            print("ohmai layout why-blocked: --apply-unblock works on the project board only (drop --staged)",
+                  file=sys.stderr)
+            return 2
+        cfg["board"] = str(staged)
+    nets = [n.strip() for n in a.net.split(",") if n.strip()]
+    if (a.from_ or a.to) and len(nets) != 1:
+        print("ohmai layout why-blocked: --from/--to need exactly one --net", file=sys.stderr)
+        return 2
+    reports = []
+    try:
+        for net in nets:
+            rep = blocked.diagnose(cfg, net, frm=a.from_, to=a.to, track_w=a.width, moves=not a.no_moves,
+                                   include_ics=a.include_ics)
+            if a.apply_unblock and rep.get("status") == "blocked":
+                rep["apply"] = blocked.apply_unblock(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
+            reports.append(rep)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"ohmai layout why-blocked: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    else:
+        for rep in reports:
+            print(blocked.format_text(rep))
+            ap = rep.get("apply")
+            if ap:
+                print(f"  apply: {ap['summary']}" if ap.get("applied") or (ap.get("dry_run") and ap.get("summary"))
+                      else f"  apply: not applied - {ap.get('reason')}")
+    if a.apply_unblock:
+        return 0 if all(r.get("status") != "blocked" or (r.get("apply") or {}).get("applied")
+                        or (a.dry_run and (r.get("apply") or {}).get("summary")) for r in reports) else 1
+    return 0
 
 
 def cmd_apply_changes(a) -> int:
@@ -394,6 +447,25 @@ def add_parser(sub) -> None:
                     help="report the local perpendicular width through point X,Y (repeatable)")
     po.add_argument("--json", action="store_true")
     po.set_defaults(fn=cmd_pour)
+
+    wb = ls.add_parser("why-blocked", help="why a net's handroute is blocked: blocker classes and confirmed small unblocks",
+                       description="Read-only diagnosis (docs/LAYOUT.md 'Blocked routes and autonomy bands'). "
+                                   "--apply-unblock applies only an in-band move from layout.yaml autonomous_moves.")
+    wb.add_argument("--net", required=True, help="net name (comma-separated for several)")
+    wb.add_argument("--from", dest="from_", metavar="REF[.PAD]|X,Y", help="island to start from (default: closest split pair)")
+    wb.add_argument("--to", metavar="REF[.PAD]|X,Y", help="island to reach")
+    wb.add_argument("--board", help=".kicad_pcb to diagnose (default: project board; read-only)")
+    wb.add_argument("--staged", nargs="?", const="auto", help="diagnose the staged copy instead of the live board")
+    wb.add_argument("--width", type=float, help="track width, mm (default: narrowest width handroute tries)")
+    wb.add_argument("--no-moves", action="store_true", help="skip part-move candidates (faster)")
+    wb.add_argument("--include-ics", action="store_true", help="also try moving non-passive parts (never in band unless ics_mm > 0)")
+    wb.add_argument("--apply-unblock", action="store_true",
+                    help="apply the best in-band part move via apply-changes and append a D-entry to docs/decisions.md")
+    wb.add_argument("--dry-run", action="store_true", help="with --apply-unblock: full validation, no board write")
+    wb.add_argument("--no-native", action="store_true",
+                    help="with --apply-unblock: local clearance check only, no KiCad refill/DRC (not recommended)")
+    wb.add_argument("--json", action="store_true")
+    wb.set_defaults(fn=cmd_why_blocked)
 
     ac = ls.add_parser("apply-changes", help="validate/apply a versioned layout transaction with native refill/DRC rollback")
     ac.add_argument("change_list")

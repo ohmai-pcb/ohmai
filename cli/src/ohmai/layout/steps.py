@@ -15,6 +15,7 @@ from pathlib import Path
 from .. import sexp
 from . import dsn as dsn_mod
 from . import grid as grid_mod
+from . import obstacles as obst_mod
 from . import placement as L
 from . import pourgeom
 
@@ -1639,165 +1640,13 @@ def run_handroute(
                 if budget.reason:
                     stop_reasons[net_name] = budget.reason
                     break
-                free = {li: np.ones((g.ny, g.nx), dtype=bool) for li in layer_idxs}
-                viaok = np.ones((g.ny, g.nx), dtype=bool)
-                xs = g.x0 + (np.arange(g.nx) + 0.5) * g.res
-                ys = g.y0 + (np.arange(g.ny) + 0.5) * g.res
-
-                def edge_legal(radius, xs=xs, ys=ys):
-                    margin = float(rules.get("edge") or 0) + radius
-                    return ((ys[:, None] >= eb[1] + margin) & (ys[:, None] <= eb[3] - margin)
-                            & (xs[None, :] >= eb[0] + margin) & (xs[None, :] <= eb[2] - margin))
-
-                for li in layer_idxs:
-                    free[li] &= edge_legal(track_w / 2)
-                viaok &= edge_legal(via_d_net / 2)
-
-                def _block_rect(li: int, x0: float, y0: float, x1: float, y1: float,
-                                _free=free, g=g) -> None:
-                    ix0, iy0 = g.cell(x0, y0)
-                    ix1, iy1 = g.cell(x1, y1)
-                    xa, xb = sorted((ix0, ix1))
-                    ya, yb = sorted((iy0, iy1))
-                    xa, xb = max(0, xa), min(g.nx - 1, xb)
-                    ya, yb = max(0, ya), min(g.ny - 1, yb)
-                    if xa <= xb and ya <= yb:
-                        _free[li][ya : yb + 1, xa : xb + 1] = False
-
-                def _block_viaok(x0: float, y0: float, x1: float, y1: float,
-                                 _viaok=viaok, g=g) -> None:
-                    ix0, iy0 = g.cell(x0, y0)
-                    ix1, iy1 = g.cell(x1, y1)
-                    xa, xb = sorted((ix0, ix1))
-                    ya, yb = sorted((iy0, iy1))
-                    xa, xb = max(0, xa), min(g.nx - 1, xb)
-                    ya, yb = max(0, ya), min(g.ny - 1, yb)
-                    if xa <= xb and ya <= yb:
-                        _viaok[ya : yb + 1, xa : xb + 1] = False
-
-                def _block_disk(li: int, x: float, y: float, r: float) -> None:
-                    _block_rect(li, x - r, y - r, x + r, y + r)
-
-                def _block_thick_seg(li: int, x0: float, y0: float, x1: float, y1: float,
-                                     half: float) -> None:
-                    length = math.hypot(x1 - x0, y1 - y0)
-                    n = max(1, int(math.ceil(length / max(res * 0.5, 1e-6))))
-                    for i in range(n + 1):
-                        t = i / n
-                        _block_disk(li, x0 + t * (x1 - x0), y0 + t * (y1 - y0), half)
-
-                def _block_shape(shape, array, g=g):
-                    from shapely import intersects_xy
-
-                    x0, y0, x1, y1 = shape.bounds
-                    ix0, iy0 = g.cell(x0, y0)
-                    ix1, iy1 = g.cell(x1, y1)
-                    xa, xb = max(0, ix0), min(g.nx - 1, ix1)
-                    ya, yb = max(0, iy0), min(g.ny - 1, iy1)
-                    if xa <= xb and ya <= yb:
-                        ys, xs = np.mgrid[ya:yb + 1, xa:xb + 1]
-                        mask = intersects_xy(shape, g.x0 + (xs + 0.5) * g.res,
-                                             g.y0 + (ys + 0.5) * g.res)
-                        array[ya:yb + 1, xa:xb + 1] &= ~mask
-
-                from shapely.geometry import LineString, Polygon, box
-
-                # Inflate obstacles by clearance + half our track width so wide power tracks don't short.
-                for op in board.pads():
-                    if _same_net(op.net, net_name):
-                        continue
-                    grow = _pad_clearance(rules, net_name, op) + track_w / 2
-                    for li, lay in enumerate(layers):
-                        if (not op.layers) or lay in op.layers or "*.Cu" in op.layers:
-                            _block_rect(
-                                li,
-                                op.box[0] - grow,
-                                op.box[1] - grow,
-                                op.box[2] + grow,
-                                op.box[3] + grow,
-                            )
-                    via_grow = _pad_clearance(rules, net_name, op) + via_d_net / 2
-                    _block_viaok(
-                        op.box[0] - via_grow,
-                        op.box[1] - via_grow,
-                        op.box[2] + via_grow,
-                        op.box[3] + via_grow,
-                    )
-                for seg in board.segments:
-                    if _same_net(seg.net, net_name):
-                        continue
-                    if seg.layer not in layers:
-                        continue
-                    li = layers.index(seg.layer)
-                    grow = seg.width / 2 + _pair_clearance(rules, net_name, seg.net) + track_w / 2
-                    _block_thick_seg(li, seg.x0, seg.y0, seg.x1, seg.y1, grow)
-                    via_grow = seg.width / 2 + _pair_clearance(rules, net_name, seg.net) + via_d_net / 2
-                    _block_shape(LineString([(seg.x0, seg.y0), (seg.x1, seg.y1)]).buffer(via_grow), viaok)
-                for v in board.vias:
-                    if _same_net(v.net, net_name):
-                        continue
-                    grow = v.size / 2 + _pair_clearance(rules, net_name, v.net) + track_w / 2
-                    for li in layer_idxs:
-                        _block_disk(li, v.x, v.y, grow)
-                    via_grow = max(v.size / 2 + _pair_clearance(rules, net_name, v.net) + via_d_net / 2,
-                                   v.drill / 2 + float(nc["via_h"]) / 2 + float(rules.get("hole_hole", 0.25)))
-                    _block_viaok(v.x-via_grow, v.y-via_grow, v.x+via_grow, v.y+via_grow)
-                # Protect foreign power pours as actual polygons, not AABBs. Ground
-                # planes may be repoured around routes; native DRC still checks that
-                # doing so does not disconnect them or any other net.
-                for z in getattr(board, "zones", []) or []:
-                    if getattr(z, "filled", True):
-                        if _same_net(z.net, net_name) or z.net in (cfg.get("planes") or {}):
-                            continue
-                        points = getattr(z, "polygon", None)
-                        shape = Polygon(points) if points else box(*z.box)
-                        if not shape.is_valid:
-                            shape = shape.buffer(0)
-                        if shape.is_empty:
-                            continue
-                        clearance = _pair_clearance(rules, net_name, z.net)
-                        if z.layer in layers:
-                            _block_shape(shape.buffer(clearance + track_w / 2), free[layers.index(z.layer)])
-                        _block_shape(shape.buffer(clearance + via_d_net / 2), viaok)
-                        continue
-                    if z.layer not in layers:
-                        continue
-                    li = layers.index(z.layer)
-                    grow = _pair_clearance(rules, net_name, z.net) + track_w / 2
-                    _block_rect(
-                        li,
-                        z.box[0] - grow,
-                        z.box[1] - grow,
-                        z.box[2] + grow,
-                        z.box[3] + grow,
-                    )
-                    via_grow = _pair_clearance(rules, net_name, z.net) + via_d_net / 2
-                    _block_viaok(
-                        z.box[0] - via_grow,
-                        z.box[1] - via_grow,
-                        z.box[2] + via_grow,
-                        z.box[3] + via_grow,
-                    )
-                for seg in fresh_tracks:
-                    if _same_net(seg["net"], net_name):
-                        continue
-                    if seg["layer"] not in layers:
-                        continue
-                    li = layers.index(seg["layer"])
-                    grow = float(seg["width"]) / 2 + _pair_clearance(rules, net_name, seg["net"]) + track_w / 2
-                    _block_thick_seg(li, seg["x0"], seg["y0"], seg["x1"], seg["y1"], grow)
-                    via_grow = float(seg["width"]) / 2 + _pair_clearance(rules, net_name, seg["net"]) + via_d_net / 2
-                    _block_shape(LineString([(seg["x0"], seg["y0"]), (seg["x1"], seg["y1"])]).buffer(via_grow), viaok)
-                for v in fresh_vias:
-                    if _same_net(v["net"], net_name):
-                        continue
-                    grow = float(v["size"]) / 2 + _pair_clearance(rules, net_name, v["net"]) + track_w / 2
-                    for li in layer_idxs:
-                        _block_disk(li, v["x"], v["y"], grow)
-                    via_grow = max(float(v["size"]) / 2 + _pair_clearance(rules, net_name, v["net"]) + via_d_net / 2,
-                                   float(v["drill"]) / 2 + float(nc["via_h"]) / 2 + float(rules.get("hole_hole", 0.25)))
-                    _block_viaok(v["x"]-via_grow, v["y"]-via_grow, v["x"]+via_grow, v["y"]+via_grow)
-
+                # Foreign copper, pours, keepouts and the board edge, inflated by clearance + half our
+                # track width (via diameter for via centres) so wide power tracks don't short.
+                obstacles = obst_mod.build(
+                    board, net_name, layers, rules, g, eb, track_w, via_d_net, float(nc["via_h"]),
+                    planes=cfg.get("planes") or {}, fresh_tracks=fresh_tracks, fresh_vias=fresh_vias,
+                )
+                free, viaok = obst_mod.rasterize(obstacles, g, layer_idxs)
                 # Never reopen foreign clearance envelopes under own copper. Pads
                 # already inside a safety envelope may have no legal escape; do not
                 # manufacture an unsafe route by marking their interior free again.
@@ -1897,6 +1746,23 @@ def run_handroute(
                 fresh_tracks.extend(segs)
                 fresh_vias.extend(net_vias)
 
+        # Why did nets stay split? Name the blockers and confirmed small unblocks (ohmai layout why-blocked).
+        blocked = {}
+        diag_left = int(hr.get("diagnose_nets", 4) or 0)
+        for net_name in target_nets:
+            if diag_left <= 0:
+                break
+            if remaining_islands.get(net_name, 0) < 2 or net_name in unattempted or net_name in stop_reasons:
+                continue
+            diag_left -= 1
+            from . import blocked as blocked_mod
+
+            try:
+                blocked[net_name] = blocked_mod.diagnose(cfg, net_name, board=board, fresh_tracks=fresh_tracks,
+                                                         fresh_vias=fresh_vias)
+            except Exception as error:  # diagnosis must never break routing
+                blocked[net_name] = {"net": net_name, "status": "error", "error": str(error)}
+
         fresh_track_list = [s for segs in routed.values() for s in segs]
         all_tracks = list(keep_tracks) + fresh_track_list
         all_vias = list(carry_fanout) + list(keep_vias) + list(fresh_vias)
@@ -1977,6 +1843,7 @@ def run_handroute(
             "vias_added": len(fresh_vias),
             "fanout_carried": len(carry_fanout),
             "routes": routed,
+            "blocked": blocked,
         }
 
     raise ValueError(f"unknown handroute action '{action}'")

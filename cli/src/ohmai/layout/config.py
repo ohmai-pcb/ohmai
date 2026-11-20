@@ -47,7 +47,12 @@ DEFAULTS: dict = {
                   "neck_classes": ["Default"], "residual_neck": True, "alt_widths": OPEN, "no_inner": [], "no_rip": [], "rip_cap": 4,
                   "rip_pen": 0.4, "inner": {"cost": 4.0, "max_run": 2.5, "wide_w": 1.4, "narrow_pen": 0.3},
                   "budget_seconds": 60.0, "max_searches": 128, "max_total_expand": 2500000,
-                  "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN},
+                  "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN, "diagnose_nets": 4},
+    # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every
+    # move becomes an owner question. In-band moves are applied with native DRC and logged as D-entries.
+    "autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "require_decision_log": True,
+                         "passive_prefixes": ["R", "C", "L", "FB"], "ic_prefixes": ["U", "IC", "Q"],
+                         "steps": [0.25, 0.5, 0.75]},
     "escape_room": None,
     "placement": None,
     "critical_loops": [],
@@ -92,6 +97,7 @@ def load(project, path: Path | None = None) -> dict:
     cfg["_signal_layers_explicit"] = "signal_layers" in (given or {})
     if cfg["pour"] is not None:
         cfg["pour"] = _merge({**POUR_DEFAULTS, "local": POUR_DEFAULTS["local"]}, cfg["pour"], "layout.pour")
+    _check_autonomy(cfg["autonomous_moves"])
     cfg["_file"] = str(path) if path.is_file() else None
     root = project.root
     cfg["root"] = str(root)
@@ -101,6 +107,25 @@ def load(project, path: Path | None = None) -> dict:
     cfg["project_file"] = str(Path(cfg["board"]).with_suffix(".kicad_pro"))
     cfg["rules_resolved"] = resolve_rules(cfg)
     return cfg
+
+
+MAX_AUTONOMOUS_MM = 2.0
+
+
+def _check_autonomy(band: dict) -> None:
+    for key in ("passives_mm", "ics_mm"):
+        v = band[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= MAX_AUTONOMOUS_MM:
+            raise ConfigError(f"layout.autonomous_moves.{key}: expected a number 0..{MAX_AUTONOMOUS_MM} mm, got {v!r}")
+    if not isinstance(band["require_decision_log"], bool):
+        raise ConfigError("layout.autonomous_moves.require_decision_log: expected true or false")
+    steps = band["steps"]
+    if (not isinstance(steps, list) or not steps
+            or any(isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 < s <= MAX_AUTONOMOUS_MM for s in steps)):
+        raise ConfigError(f"layout.autonomous_moves.steps: expected a list of mm values in (0, {MAX_AUTONOMOUS_MM}]")
+    for key in ("passive_prefixes", "ic_prefixes"):
+        if not isinstance(band[key], list) or not all(isinstance(p, str) and p for p in band[key]):
+            raise ConfigError(f"layout.autonomous_moves.{key}: expected a list of reference prefixes")
 
 
 def resolve_rules(cfg: dict) -> dict:
