@@ -128,7 +128,7 @@ Each candidate carries an `autonomy` value:
 
 If nothing small works, the report lists `agent_options` (regional rip-up, `--include-ics`,
 other island pairs) and `escalate_if_agent_options_fail` with the owner-level options
-(clearance exception, via-in-pad, larger placement change). `owner_questions` is empty
+(via-in-pad, larger placement change; clearance-rule changes are never suggested). `owner_questions` is empty
 whenever the agent still has something it can do itself.
 
 Autonomy bands live in `hardware/layout.yaml` and are off by default:
@@ -149,8 +149,8 @@ It re-runs the local check, writes a `footprint.move` change list and applies it
 without writing). On success it appends a `D-NNN` entry to `docs/decisions.md` ("Decided by:
 agent, within the owner-set autonomy band", with a machine-readable `ohmai-decision` comment)
 and returns `apply.summary`, one line to paste into the phase report. Anything else is not
-applied: IC moves beyond `ics_mm`, bigger moves, clearance exceptions and via-in-pad stay
-owner questions. `--no-native` skips KiCad (local check only, no refill); use it only where
+applied: IC moves beyond `ics_mm`, bigger moves and via-in-pad stay owner questions (the tool never
+proposes a clearance exception). `--no-native` skips KiCad (local check only, no refill); use it only where
 KiCad is missing and refill/DRC afterwards.
 
 Example (trimmed):
@@ -171,6 +171,92 @@ Example (trimmed):
  "owner_questions": []}
 ```
 
+### Skip sets, part combos and move + reroute (why-blocked, 0.3)
+
+The candidate search models what a board designer does by hand:
+
+- **Skip sets.** A candidate may remove a set of 1 to 3 foreign items (local same-net runs of
+  tracks and vias near the frontier, both sides interleaved). It is kept when the target path
+  exists without them, and it is `rehome_confirmed` only when every removed net can be re-routed
+  around the new path (`rehomes`, `target_path`, `plan`). `how` gives the matching
+  `reroute-region` command.
+- **Candidate parts.** Every passive whose pads, courtyard or attached copper lies in the blocking
+  alley or frontier, not only the endpoint part. Two-move combinations of different parts are
+  tried when no single move opens the route; both moves must be jointly legal.
+- **Move + reroute** (`move_reroute`). The moved parts' attached copper is ripped, the parts move,
+  the target is routed and every ripped net is re-routed, all in one candidate. It is confirmed end
+  to end in three orders (target first while keeping via sites near ripped pins free, target first,
+  ripped nets first). When rehoming alone fails, the joint search also tries moving the passives
+  that the ripped runs connect to. `--apply-unblock` applies an in-band `move_reroute` or
+  `move_parts` as ONE apply-changes transaction with a D-entry. The gate requires that the target's
+  islands drop and that no other net gains one.
+- **Hard placement constraints.** Courtyards of every footprint on the same side (an inductor
+  included), copper clearance and the board edge. `--try-move "C3:0,0.5;C4:0,0.5"` evaluates a
+  given move set (mm, +y = south). The report says whether the set is legal (and every collision if
+  not), whether it opens the route, and whether its attached copper re-routes.
+- **Island pair.** `pair.reason` always says why that pair was picked: the closest split pair
+  (with the number of split pairs), or `--from` / `--to` (`REF.PAD` or `X,Y`; the other end is the
+  closest island it cannot reach). `islands_detail` lists the pads on each island.
+- **Machine-readable causes.** Each blocker has a `reason`: `clearance:copper` (plain copper in the
+  way), `clearance:rule` (a footprint or net-class rule sets the clearance, `required_mm`),
+  `layer_rule`, or `keepout`.
+- **Raster.** The diagnosis uses `grid.diagnose_res` (default 0.025 mm) so 0.4 mm pin escapes are
+  visible. Grown obstacle rectangles block the cells whose centre lies inside them, the same rule as
+  pad shapes.
+
+Routing layers and layer rules. With no explicit `signal_layers`, handroute and why-blocked use
+every copper layer on the board (F, In1..InN, B). Inner layers cost the same as outer ones
+(`handroute.inner.cost`, default 1.0; `layer_cost: {In2.Cu: 3}` overrides one layer). Plane
+layers (`planes`) still allow only short runs (`inner.max_run`); a path that breaks this is
+re-planned without them. Project restrictions go in `handroute.layer_rules`:
+
+```yaml
+handroute:
+  pour_vias: true            # a foreign filled pour does not block via sites (tracks still do)
+  layer_rules:
+    - {name: "no In2 under the buck", layers: [In2.Cu], ref: L1, margin: 2.0, forbid: true}
+    - {name: "avoid In1 near the charger", layers: [In1.Cu], box: [80, 60, 95, 75], cost: 4}
+    - {name: "SIG stays on top", layers: [B.Cu], nets: "^SIG$", forbid: true}
+```
+
+Each rule sets exactly one of `forbid: true` (cells blocked) or `cost: N` (a per-cell penalty).
+The area is `box`, a part's courtyard plus `margin`, or the whole board, and `nets` is a regex.
+
+### Regional rip-up (`ohmai layout reroute-region`)
+
+Prefer this over routing nets one at a time when several nets fight over the same pins:
+
+```
+ohmai layout reroute-region --region U1 --ripup NET1,NET2[,..] [--margin 2] [--rip-fanout]
+                            [--rounds 3] [--no-moves] [--dry-run] [--no-native] [--json]
+```
+
+- `--region` is a part (courtyard + `--margin`, default `reroute.margin` 2.0 mm) or a box
+  `x0,y0,x1,y1`. The listed nets' straight segments that cross the box and their through vias
+  inside it are ripped. `--rip-fanout` also rips pad-to-via stubs (up to `reroute.fanout_stub`)
+  of the region's parts, and their nets join the replan. Arcs and blind/buried vias are kept and
+  reported.
+- The replan seeds each net with the escape plan of the region's fine-pitch parts (staggered via
+  sites, `escape_plan.refs` or ICs with 8 or more pads), planned on the ripped board. Other nets'
+  reservations stay as obstacles. The nets are routed together with handroute's A* (narrowest net
+  class first, then failed nets first for up to `--rounds`), and seed pieces a route does not use
+  are pruned. Reservations of pins that already carry copper drop automatically.
+- Nets still split get a why-blocked pass on the replanned board. An in-band part move
+  (`move_part`, `move_parts`, `move_reroute`) goes into the same transaction and gets a D-entry.
+  Out-of-band moves come back as an owner question.
+- The report lists islands per net (before -> after rip -> after replan), the seeds, the moves
+  and the status (`connected`, `improved`, `unchanged`, `regression`). Only `connected` or
+  `improved` plans are committed, and a plan that adds islands to any net is refused.
+- Commit: ONE apply-changes transaction (moves, deletes with exact `expect` values, adds) with
+  native refill, DRC guard and a gate on the refilled candidate: no replanned net may end with more
+  islands than planned, and no planned part may lose an escape. Any failure leaves the board
+  unchanged. `--dry-run` writes the change list (`work_dir/reroute/<ts>/change-list.json`) and
+  validates it without writing. `--no-native` uses the local writer and the gate only (no refill
+  or DRC), which is for hosts without KiCad.
+
+Fanout steers each pin to its own reserved site first (`reserved_sites` in the summary), so
+fanout and the escape plan agree.
+
 ### Escape planning (`ohmai layout escape-plan`)
 
 `ohmai layout escape-plan U1[,U2] [--board PCB | --staged] [--json]` reserves a legal escape for
@@ -180,13 +266,18 @@ any copper goes down. It is read-only and needs no KiCad. Each pin gets one of:
 - `via`: a stub from the toe to a via site (size from the pin's net class), no via-in-pad;
 - `stub`: an F-layer stub straight (or slightly doglegged) to open space, or straight to a nearby
   pad of the same net (`to: C5.1`);
-- `pour` (net in `pour_nets`), `existing` (copper already on the pin), `nc`, `single_pin`,
-  `skipped` (`skip_nets`), `exposed_pad`;
-- `unescaped`, with `reason` and `blocking` objects: `packing` (legal sites exist but the other
-  pins' reservations take them; `blocking` names those pins), `clearance` (foreign copper or pads),
-  `courtyard`, `keepout`, `board_edge`, `no_open_space`, or `pitch_clearance` (the net-class
-  clearance to a neighbour pin is larger than the pitch allows even for the neck inside the pad;
-  no placement move helps, only a rule or package change, which is the owner's call).
+- `pour` (net in `pour_nets`), `existing` (copper already on the pin), `existing_locked` (the copper
+  on the pin is locked in KiCad, or its net matches `escape_plan.keep_nets`; kept even with
+  `--unrouted`), `nc`, `single_pin`, `skipped` (`escape_plan.skip_nets`, plus the part's
+  `escape_room.parts[].skip_nets`), `exposed_pad`;
+- `unescaped`, with a specific `reason`, `blocking` objects and `blocker_ids`: `packing` (legal sites
+  exist but the other pins' reservations take them; `blocking` names those pins), `clearance:copper`
+  (foreign copper or pads in the way), `clearance:rule` (the part's own neighbour pin under its
+  footprint / net-class rule), `courtyard`, `keepout`, `board_edge`, `no_open_space`, or
+  `pitch_clearance` with `required_mm` / `available_mm` (the rule needs more than the pitch leaves
+  along the neck inside the pad). For `pitch_clearance` the note suggests a same-layer escape that
+  leaves the pad end-on, routing the net with locked / hot-loop copper, or a passive move. The tool
+  never suggests a clearance-rule change.
 
 Legality is geometric (shapely, not the raster): every stub and via clears foreign pads, tracks,
 vias, filled zones of non-plane nets, unfilled zone outlines and `keepouts` by the KiCad clearance
@@ -206,14 +297,15 @@ pins is kept, e.g. `move C1 0.5 mm E frees 9 via slot(s), escapes pin(s) 18,19,2
 `--apply-unblock [--dry-run] [--no-native]` applies the best `in_band` move through apply-changes,
 appends a D-entry ("to escape U1 pins ...") and re-plans; `--include-ics` also tries other parts;
 `--no-moves` skips the feedback. `--unrouted` plans as if before routing (signal tracks and vias
-ignored, pour nets keep theirs), which is useful for checking an already-routed board.
+ignored, pour nets, locked copper and `keep_nets` keep theirs), which is useful for checking an
+already-routed board.
 
 Reservations (opt-in): `--write-reservations` writes the plan to
 `hardware/layout/escape-reservations.json` (`escape_plan.reservations`). While the file exists,
 handroute (and why-blocked) treat other nets' reserved stubs and via sites as copper, and fanout
 rejects escapes that would violate them; a pin's own reservation never blocks its net. Delete the
-file, or re-run with `--write-reservations`, to release or refresh it. Fanout does not yet steer
-to the reserved site itself.
+file, or re-run with `--write-reservations`, to release or refresh it. Fanout steers a pin to its own
+reserved site first. A reservation whose pin already carries same-net copper is dropped automatically.
 
 Gate check: `ohmai check escape-plan` (phase 8, after `escape-room`) fails on any unescaped pin of
 the parts in `escape_plan.refs`; it is skipped when the list is empty. Pins that already have
@@ -418,7 +510,9 @@ all interactions between proposed operations.
 
 A transaction is rejected on **any net's increased unconnected count**, any new illegal copper
 or narrow connection, or increased aggregate shorts/crossings/hole-clearance/connection-width/
-SAFETY/non-zone-clearance counts. No gate can be waived by a package. Both sides are refilled
+SAFETY/non-zone-clearance/courtyard-overlap counts (`courtyards_overlap`, `pth_inside_courtyard`,
+`npth_inside_courtyard`: a part move may never add one, also under `--dry-run`). No gate can be
+waived by a package. Both sides are refilled
 with identical project/custom rules and at least the 0.127 mm connection-width floor.
 A native refill SIGSEGV is retried at most three times from immutable input; other errors fail
 immediately. `refill-attempts.json` retains return codes/stdout/stderr, including crashes.

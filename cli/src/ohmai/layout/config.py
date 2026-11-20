@@ -25,7 +25,7 @@ DEFAULTS: dict = {
     "work_dir": "out/layout",
     "base": "hardware/layout/routes-base.json",     # frozen autorouter copper (handroute freeze)
     "routes": "hardware/layout/handroute.json",     # rips + hand routes (handroute route / manual)
-    "grid": {"res": 0.05},
+    "grid": {"res": 0.05, "diagnose_res": 0.025},   # diagnose_res: why-blocked / rehome / reroute-region raster
     "copper": None,                # copper layer names, default all of the board's
     "signal_layers": ["F.Cu", "B.Cu"],
     "inner_signal_layer": None,    # an inner (pour) layer that may carry signals
@@ -45,9 +45,14 @@ DEFAULTS: dict = {
     "pour": None,                  # {net, layer, zone_clearance, edge, attach, min_neck, local_neck, local}
     "handroute": {"via_cost": 1.6, "plane_window": 4.0, "search_margin": 8.0, "neck_w": 0.15,
                   "neck_classes": ["Default"], "residual_neck": True, "alt_widths": OPEN, "no_inner": [], "no_rip": [], "rip_cap": 4,
-                  "rip_pen": 0.4, "inner": {"cost": 4.0, "max_run": 2.5, "wide_w": 1.4, "narrow_pen": 0.3},
+                  "rip_pen": 0.4, "inner": {"cost": 1.0, "max_run": 2.5, "wide_w": 1.4, "narrow_pen": 0.3},
+                  # Layer weights / project layer rules (docs/LAYOUT.md "Routing layers"): layer_cost {layer: mult}
+                  # overrides inner.cost; layer_rules [{name, layers, box | ref, margin, nets, forbid | cost}].
+                  "layer_cost": OPEN, "layer_rules": [], "pour_vias": True,
                   "budget_seconds": 60.0, "max_searches": 128, "max_total_expand": 2500000,
                   "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN, "diagnose_nets": 4},
+    # Regional rip-up and replan (`ohmai layout reroute-region`, docs/LAYOUT.md "Regional rip-up").
+    "reroute": {"margin": 2.0, "rounds": 3, "fanout_stub": 1.5},
     # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every
     # move becomes an owner question. In-band moves are applied with native DRC and logged as D-entries.
     "autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "require_decision_log": True,
@@ -58,6 +63,7 @@ DEFAULTS: dict = {
         "refs": [],                    # parts the escape-plan check covers (empty: check skipped)
         "pour_nets": None,             # regex list; default: layout planes + nets with a filled zone
         "skip_nets": [],               # regex list of nets that need no escape (e.g. handled by fanout)
+        "keep_nets": [],               # regex list: --unrouted keeps these nets' copper (like locked copper)
         "prefer": "via",               # via | stub: what a pin takes when both are free
         "stub_len": 1.0,               # mm beyond the toe for a stub to open space
         "via_reach": 1.6,              # mm: farthest via site from the toe
@@ -114,6 +120,7 @@ def load(project, path: Path | None = None) -> dict:
         cfg["pour"] = _merge({**POUR_DEFAULTS, "local": POUR_DEFAULTS["local"]}, cfg["pour"], "layout.pour")
     _check_autonomy(cfg["autonomous_moves"])
     _check_escape_plan(cfg["escape_plan"])
+    _check_layer_rules(cfg["handroute"])
     cfg["_file"] = str(path) if path.is_file() else None
     root = project.root
     cfg["root"] = str(root)
@@ -144,6 +151,31 @@ def _check_autonomy(band: dict) -> None:
             raise ConfigError(f"layout.autonomous_moves.{key}: expected a list of reference prefixes")
 
 
+def _check_layer_rules(hr: dict) -> None:
+    for layer, mult in (hr.get("layer_cost") or {}).items():
+        if isinstance(mult, bool) or not isinstance(mult, (int, float)) or not 0 < mult <= 100:
+            raise ConfigError(f"layout.handroute.layer_cost.{layer}: expected a number in (0, 100], got {mult!r}")
+    rules = hr.get("layer_rules")
+    if not isinstance(rules, list):
+        raise ConfigError("layout.handroute.layer_rules: expected a list")
+    known = {"name", "layers", "box", "ref", "margin", "nets", "forbid", "cost"}
+    for i, r in enumerate(rules):
+        where = f"layout.handroute.layer_rules[{i}]"
+        if not isinstance(r, dict):
+            raise ConfigError(f"{where}: expected a mapping")
+        unknown = sorted(set(r) - known)
+        if unknown:
+            raise ConfigError(f"{where}: unknown key(s) {', '.join(unknown)} (known: {', '.join(sorted(known))})")
+        if not isinstance(r.get("layers"), list) or not r["layers"]:
+            raise ConfigError(f"{where}.layers: expected a non-empty list of layer names")
+        if r.get("box") is not None and (not isinstance(r["box"], list) or len(r["box"]) != 4):
+            raise ConfigError(f"{where}.box: expected [x0, y0, x1, y1]")
+        if bool(r.get("forbid")) == ("cost" in r):
+            raise ConfigError(f"{where}: set exactly one of forbid: true or cost: N")
+        if "cost" in r and (isinstance(r["cost"], bool) or not isinstance(r["cost"], (int, float)) or r["cost"] <= 0):
+            raise ConfigError(f"{where}.cost: expected a positive number")
+
+
 def _check_escape_plan(ep: dict) -> None:
     if ep["prefer"] not in ("via", "stub"):
         raise ConfigError(f"layout.escape_plan.prefer: expected via or stub, got {ep['prefer']!r}")
@@ -153,7 +185,7 @@ def _check_escape_plan(ep: dict) -> None:
             raise ConfigError(f"layout.escape_plan.{key}: expected a number of mm in (0, 10], got {v!r}")
     if ep["step"] < 0.02:
         raise ConfigError("layout.escape_plan.step: at least 0.02 mm")
-    for key in ("refs", "skip_nets"):
+    for key in ("refs", "skip_nets", "keep_nets"):
         if not isinstance(ep[key], list) or not all(isinstance(x, str) for x in ep[key]):
             raise ConfigError(f"layout.escape_plan.{key}: expected a list of strings")
     if ep["pour_nets"] is not None and (not isinstance(ep["pour_nets"], list)

@@ -19,8 +19,10 @@ part, jointly, so the reservations do not fight each other:
 
 Power / ground pins whose net is poured (`planes`, filled zones, or `escape_plan.pour_nets`) are `pour`; exposed
 pads, pins already carrying copper, no-connect and single-pin nets need no site. An unescaped pin reports why
-(`clearance`, `packing`, `keepout`, `courtyard`, `board_edge`, `no_open_space`, `pitch_clearance`) and the
-objects in the way.
+(`clearance:copper` - foreign copper in the way, `clearance:rule` - the part's own neighbour pin under its rule,
+`pitch_clearance` - the rule needs more than the pitch allows, with `required_mm` / `available_mm`, `packing`,
+`keepout`, `courtyard`, `board_edge`, `no_open_space`) and the objects in the way (`blocker_ids`). Fixes never
+include a rule change: rule-vs-pitch pins get a same-layer escape or a passive move to try instead.
 
 `placement_feedback` then tries small cardinal moves of nearby passives (phase-1 machinery and autonomy bands in
 `blocked.py`) and keeps the ones a re-run of the planner confirms. `--write-reservations` writes the plan to a
@@ -67,9 +69,7 @@ class _Ob:
         return out
 
 
-def _rot_box(b, x: float, y: float, rot: float):
-    pts = [L.rotate(px, py, rot) for px, py in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]))]
-    return (x + min(p[0] for p in pts), y + min(p[1] for p in pts), x + max(p[0] for p in pts), y + max(p[1] for p in pts))
+_rot_box = L.rot_box
 
 
 def _keepout_items(cfg: dict, board) -> list[_Ob]:
@@ -189,6 +189,10 @@ class Plan:
         self.edge_cl = float(self.rules.get("edge") or 0.0)
         self.pour = _pour_nets(board, cfg, self.ep)
         self.skip = [re.compile(p) for p in self.ep.get("skip_nets") or []]
+        # escape_room.parts[].skip_nets for this part (nets fanout / hot-loop copper handles) count as skipped too.
+        for part in ((cfg.get("escape_room") or {}).get("parts") or []):
+            if isinstance(part, dict) and part.get("ref") == ref:
+                self.skip += [re.compile(p) for p in part.get("skip_nets") or []]
         counts: dict[str, int] = {}
         for p in board.pads():
             if p.net:
@@ -472,12 +476,14 @@ class Plan:
         if any(r.search(pin.net) for r in self.skip):
             return "skipped"
         b = L.grow(pin.box, 0.01)
-        for s in self.board.segments:
-            if s.net == pin.net and any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for x, y in ((s.x0, s.y0), (s.x1, s.y1))):
-                return "existing"
-        for v in self.board.vias:
-            if v.net == pin.net and b[0] - v.size / 2 <= v.x <= b[2] + v.size / 2 and b[1] - v.size / 2 <= v.y <= b[3] + v.size / 2:
-                return "existing"
+        touching = [s for s in self.board.segments
+                    if s.net == pin.net and any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for x, y in ((s.x0, s.y0), (s.x1, s.y1)))]
+        touching += [v for v in self.board.vias
+                     if v.net == pin.net and b[0] - v.size / 2 <= v.x <= b[2] + v.size / 2
+                     and b[1] - v.size / 2 <= v.y <= b[3] + v.size / 2]
+        if touching:
+            # Locked copper (or copper kept by escape_plan.keep_nets under --unrouted) is never re-planned.
+            return "existing_locked" if any(getattr(o, "locked", False) for o in touching) else "existing"
         if self.net_pads.get(pin.net, 0) < 2 and pin.net not in self.net_copper:
             return "single_pin"
         return None
@@ -519,6 +525,10 @@ class Plan:
                 row["reason"] = self._reason(ranked[0][0]) if ranked else "packing"
                 row["blocking"] = ([self._pitch[k]] if k in self._pitch else
                                    [self._blocker(i) for i, _ in ranked[:4]])
+                row["blocker_ids"] = [b.get("name") or b["kind"] for b in row["blocking"]]
+                if k in self._pitch:
+                    row["required_mm"] = self._pitch[k]["need_mm"]
+                    row["available_mm"] = self._pitch[k]["have_mm"]
             rows[k] = row
         out_rows = [rows[k] for k in sorted(rows, key=_pin_order)]
         summary: dict[str, int] = {}
@@ -530,9 +540,12 @@ class Plan:
         notes = []
         tight = [r["pin"] for r in out_rows if r.get("reason") == "pitch_clearance"]
         if tight:
-            notes.append(f"pins {','.join(tight)}: the net-class clearance is larger than the pin pitch allows, so no "
-                         f"stub, via or placement move can escape them. Options (owner decision, a rule change): a "
-                         f"KiCad custom clearance rule scoped to {self.ref}'s pins, or a different net class / package.")
+            notes.append(f"pins {','.join(tight)}: the clearance rule needs more than the pin pitch leaves along the "
+                         f"neck, so no planned stub or via site is legal. Try instead (no rule change is suggested): a "
+                         f"same-layer escape on the pin's own layer that leaves the pad end-on from its outer end "
+                         f"(handroute on that layer only), routing the net as part of locked/hot-loop copper "
+                         f"(escape_room skip_nets or escape_plan.keep_nets), or moving the passive the pin connects "
+                         f"to so a short end-on stub reaches it.")
         return {"ref": self.ref, "pins": out_rows, "summary": summary, "notes": notes,
                 "escaped": sum(1 for r in out_rows if r["kind"] in ("via", "stub")),
                 "unescaped": [r["pin"] for r in out_rows if r["kind"] == "unescaped"],
@@ -659,7 +672,10 @@ class Plan:
         if i == -4:
             return "pitch_clearance"
         ob = self.obs[i]
-        return {"keepout": "keepout", "courtyard": "courtyard"}.get(ob.kind, "clearance")
+        if ob.kind in ("keepout", "courtyard"):
+            return ob.kind
+        # Specific tags: the IC's own neighbour pad under its (footprint / net-class) rule, else foreign copper.
+        return "clearance:rule" if ob.kind == "pad" and ob.ref == self.ref else "clearance:copper"
 
     def _blocker(self, i: int) -> dict:
         if i == -2:
@@ -748,16 +764,26 @@ def _pin_order(num: str):
 
 
 def without_routing(board, cfg: dict):
-    """Copy of the board without signal tracks and vias (pour nets keep theirs): plan as before routing."""
+    """Copy of the board without signal tracks and vias, as before routing. Pour nets keep theirs; locked copper and
+    nets matching escape_plan.keep_nets stay too (marked locked, so their pins report `existing_locked`)."""
     ep = {**DEFAULTS, **(cfg.get("escape_plan") or {})}
     pour = _pour_nets(board, cfg, ep)
 
     def keep(net):
         return bool(net) and any(p.search(net) for p in pour)
 
+    held = [re.compile(p) for p in ep.get("keep_nets") or []]
+
+    def hold(o):
+        return o.locked or bool(o.net) and any(p.search(o.net) for p in held)
+
+    import dataclasses
+
     out = copy.copy(board)
-    out.segments = [s for s in board.segments if keep(s.net)]
-    out.vias = [v for v in board.vias if keep(v.net)]
+    out.segments = [s if keep(s.net) else dataclasses.replace(s, locked=True) for s in board.segments
+                    if keep(s.net) or hold(s)]
+    out.vias = [v if keep(v.net) else dataclasses.replace(v, locked=True) for v in board.vias
+                if keep(v.net) or hold(v)]
     return out
 
 
@@ -901,6 +927,32 @@ def load_reservations(cfg: dict) -> list[dict]:
     return [r for r in data.get("reservations", []) if isinstance(r, dict) and r.get("net") and r.get("stub")]
 
 
+def pin_routed(board, ref: str, pin, net: str | None = None) -> bool:
+    """The pin already carries same-net copper (a track end or a via on the pad). Unknown pins count as unrouted
+    (their reservation stays until the sidecar entry is deleted)."""
+    fp = board.footprints.get(ref)
+    pad = next((p for p in fp.pads if str(p.num) == str(pin)), None) if fp is not None else None
+    if pad is None:
+        return False
+    net = net or pad.net
+    b = L.grow(pad.box, 0.01)
+
+    def inside(x, y):
+        return b[0] <= x <= b[2] and b[1] <= y <= b[3]
+
+    return (any(s.net == net and (inside(s.x0, s.y0) or inside(s.x1, s.y1)) for s in board.segments)
+            or any(v.net == net and inside(v.x, v.y) for v in board.vias))
+
+
+def active_reservations(cfg: dict, board=None) -> list[dict]:
+    """Reservations still in force: entries whose pin is already routed are dropped automatically
+    (the real copper takes over; a stale reservation would only block other nets)."""
+    items = load_reservations(cfg)
+    if board is None:
+        return items
+    return [r for r in items if not pin_routed(board, r.get("ref"), r.get("pin"), r.get("net"))]
+
+
 def reservation_copper(reservations: list[dict]) -> tuple[list, list]:
     """Reservations as placement Track / Via objects (obstacles only, never written)."""
     tracks, vias = [], []
@@ -920,7 +972,7 @@ def format_text(res: dict, feedback: list[dict] | None = None) -> str:
     s = res["summary"]
     lines = [f"escape-plan {res['ref']}: {res['escaped']} escaped "
              f"({s.get('via', 0)} via, {s.get('stub', 0)} stub), {len(res['unescaped'])} unescaped, "
-             f"{s.get('pour', 0)} pour, {s.get('existing', 0)} already routed, "
+             f"{s.get('pour', 0)} pour, {s.get('existing', 0)} already routed, {s.get('existing_locked', 0)} locked, "
              f"{s.get('nc', 0) + s.get('single_pin', 0) + s.get('skipped', 0)} not needed"]
     for r in res["pins"]:
         if r["kind"] == "unescaped":

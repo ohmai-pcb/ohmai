@@ -32,6 +32,7 @@ class Obstacle:
     clearance_rule: str | None = None   # net class (or footprint rule) that set a clearance above Default
     fresh: bool = False                 # laid earlier in this handroute call
     masks: list = field(default_factory=list)   # (target, ya, xa, bool ndarray)
+    src: object = field(default=None, repr=False, compare=False)   # board Track / Via / Pad it came from
 
     @property
     def name(self) -> str:
@@ -71,10 +72,30 @@ def _window(g, ix0, iy0, ix1, iy1, ordered=False):
     return None
 
 
+EPS = 1e-4   # a cell centre this close outside a grown rectangle still counts as blocked (coordinate rounding)
+
+
+def _centre_span(lo: float, hi: float, origin: float, res: float) -> tuple[int, int]:
+    """Indices of the cells whose centre lies in [lo, hi] (grown by EPS). Same rule as shape_mask: a track centre on
+    a free cell centre clears the obstacle by its full clearance, so pin escapes with an exact fit stay open."""
+    lo, hi = min(lo, hi), max(lo, hi)
+    return (math.ceil((lo - EPS - origin) / res - 0.5 - 1e-9), math.floor((hi + EPS - origin) / res - 0.5 + 1e-9))
+
+
+def _cells(g, x0, y0, x1, y1):
+    ix0, ix1 = _centre_span(x0, x1, g.x0, g.res)
+    iy0, iy1 = _centre_span(y0, y1, g.y0, g.res)
+    if ix1 < ix0 or iy1 < iy0:
+        return None
+    return ix0, iy0, ix1, iy1
+
+
 def rect_mask(g, x0, y0, x1, y1):
-    ix0, iy0 = g.cell(x0, y0)
-    ix1, iy1 = g.cell(x1, y1)
-    w = _window(g, ix0, iy0, ix1, iy1)
+    c = _cells(g, x0, y0, x1, y1)
+    if c is None:
+        return None
+    ix0, iy0, ix1, iy1 = c
+    w = _window(g, ix0, iy0, ix1, iy1, ordered=True)
     if w is None:
         return None
     xa, ya, xb, yb = w
@@ -84,9 +105,10 @@ def rect_mask(g, x0, y0, x1, y1):
 def rects_mask(g, rects):
     wins = []
     for x0, y0, x1, y1 in rects:
-        ix0, iy0 = g.cell(x0, y0)
-        ix1, iy1 = g.cell(x1, y1)
-        w = _window(g, ix0, iy0, ix1, iy1)
+        c = _cells(g, x0, y0, x1, y1)
+        if c is None:
+            continue
+        w = _window(g, *c, ordered=True)
         if w is not None:
             wins.append(w)
     if not wins:
@@ -147,7 +169,8 @@ def _rule(rules: dict, net: str, other: str | None, ref: str | None = None) -> t
 
 
 def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, track_w: float, via_d: float,
-          via_h: float, planes=(), fresh_tracks=(), fresh_vias=(), reservations=()) -> list[Obstacle]:
+          via_h: float, planes=(), fresh_tracks=(), fresh_vias=(), reservations=(),
+          pour_vias: bool = False) -> list[Obstacle]:
     """Every foreign obstacle for routing net_name at track_w, with the cells it blocks.
     `reservations`: escape-plan sidecar entries (other nets' reserved stubs / via sites block like copper)."""
     from shapely.geometry import LineString, Polygon, box
@@ -185,17 +208,23 @@ def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, tra
         if S._same_net(op.net, net_name):
             continue
         cl, why = _rule(rules, net_name, op.net, op.ref)
-        ob = new("pad", net=op.net, ref=op.ref, pad=op.num, clearance=cl, clearance_rule=why,
+        ob = new("pad", net=op.net, ref=op.ref, pad=op.num, clearance=cl, clearance_rule=why, src=op,
                  geom={"at": [round(op.x, 4), round(op.y, 4)], "box": [round(v, 4) for v in op.box]})
         add_pad_masks(ob, op, g, layers, cl, track_w, via_d)
 
+    gx0, gy0 = g.x0 - 2.0, g.y0 - 2.0
+    gx1, gy1 = g.x0 + g.nx * g.res + 2.0, g.y0 + g.ny * g.res + 2.0
+
+    def outside(x0, y0, x1, y1):
+        return max(x0, x1) < gx0 or min(x0, x1) > gx1 or max(y0, y1) < gy0 or min(y0, y1) > gy1
+
     for seg in list(board.segments) + [_Seg(**s) for s in fresh_tracks]:
-        if S._same_net(seg.net, net_name) or seg.layer not in layers:
+        if S._same_net(seg.net, net_name) or seg.layer not in layers or outside(seg.x0, seg.y0, seg.x1, seg.y1):
             continue
         li = layers.index(seg.layer)
         cl, why = _rule(rules, net_name, seg.net)
         ob = new("track", net=seg.net, layer=seg.layer, clearance=cl, clearance_rule=why,
-                 fresh=isinstance(seg, _Seg),
+                 fresh=isinstance(seg, _Seg), src=seg,
                  geom={"from": [round(seg.x0, 4), round(seg.y0, 4)], "to": [round(seg.x1, 4), round(seg.y1, 4)],
                        "width": seg.width})
         _add(ob, li, thick_seg_mask(g, seg.x0, seg.y0, seg.x1, seg.y1, seg.width / 2 + cl + track_w / 2))
@@ -203,10 +232,10 @@ def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, tra
             seg.width / 2 + cl + via_d / 2)))
 
     for v in list(board.vias) + [_ViaRec(**v) for v in fresh_vias]:
-        if S._same_net(v.net, net_name):
+        if S._same_net(v.net, net_name) or outside(v.x, v.y, v.x, v.y):
             continue
         cl, why = _rule(rules, net_name, v.net)
-        ob = new("via", net=v.net, clearance=cl, clearance_rule=why, fresh=isinstance(v, _ViaRec),
+        ob = new("via", net=v.net, clearance=cl, clearance_rule=why, fresh=isinstance(v, _ViaRec), src=v,
                  geom={"at": [round(v.x, 4), round(v.y, 4)], "size": v.size, "drill": v.drill})
         r = v.size / 2 + cl + track_w / 2
         for li in layer_idxs:
@@ -253,7 +282,9 @@ def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, tra
                      geom={"box": [round(c, 4) for c in z.box]})
             if z.layer in layers:
                 _add(ob, layers.index(z.layer), shape_mask(g, shape.buffer(cl + track_w / 2)))
-            _add(ob, VIA, shape_mask(g, shape.buffer(cl + via_d / 2)))
+            if not pour_vias:
+                # pour_vias: a via may pass a foreign filled pour; the native refill clears it (tracks still may not).
+                _add(ob, VIA, shape_mask(g, shape.buffer(cl + via_d / 2)))
             continue
         if z.layer not in layers:
             continue

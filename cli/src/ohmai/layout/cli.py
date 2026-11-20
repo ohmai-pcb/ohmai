@@ -364,7 +364,8 @@ def cmd_why_blocked(a) -> int:
     try:
         for net in nets:
             rep = blocked.diagnose(cfg, net, frm=a.from_, to=a.to, track_w=a.width, moves=not a.no_moves,
-                                   include_ics=a.include_ics)
+                                   include_ics=a.include_ics, try_moves=blocked.parse_moves(a.try_move)
+                                   if a.try_move else None)
             if a.apply_unblock and rep.get("status") == "blocked":
                 rep["apply"] = blocked.apply_unblock(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
             reports.append(rep)
@@ -384,6 +385,36 @@ def cmd_why_blocked(a) -> int:
         return 0 if all(r.get("status") != "blocked" or (r.get("apply") or {}).get("applied")
                         or (a.dry_run and (r.get("apply") or {}).get("summary")) for r in reports) else 1
     return 0
+
+
+def cmd_reroute_region(a) -> int:
+    from ohmai.layout import reroute
+
+    p = _project()
+    cfg = _cfg(p, a)
+    nets = [n.strip() for n in a.ripup.split(",") if n.strip()]
+    if not nets:
+        print("ohmai layout reroute-region: --ripup needs at least one net", file=sys.stderr)
+        return 2
+    try:
+        rep = reroute.reroute_region(cfg, a.region, nets, margin=a.margin, rip_fanout=a.rip_fanout,
+                                     moves=not a.no_moves, rounds=a.rounds)
+        res = None
+        if rep["status"] != "unchanged":
+            res = reroute.commit(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"ohmai layout reroute-region: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        out = {k: v for k, v in rep.items() if k != "plan"}
+        out["plan"] = {k: (len(v) if isinstance(v, list) else v) for k, v in rep["plan"].items()}
+        out["result"] = res
+        print(json.dumps(out, indent=2, default=str))
+    else:
+        print(reroute.format_text(rep, res))
+    if res is None:
+        return 0
+    return 0 if res.get("ok") and (res.get("applied") or a.dry_run or res.get("note")) else 1
 
 
 def cmd_apply_changes(a) -> int:
@@ -525,6 +556,9 @@ def add_parser(sub) -> None:
     wb.add_argument("--staged", nargs="?", const="auto", help="diagnose the staged copy instead of the live board")
     wb.add_argument("--width", type=float, help="track width, mm (default: narrowest width handroute tries)")
     wb.add_argument("--no-moves", action="store_true", help="skip part-move candidates (faster)")
+    wb.add_argument("--try-move", metavar="REF:DX,DY[;REF:DX,DY]",
+                    help="also evaluate this move set (mm, +y = south): courtyards of all parts, copper and edge as "
+                         "hard constraints, then whether it opens the route")
     wb.add_argument("--include-ics", action="store_true", help="also try moving non-passive parts (never in band unless ics_mm > 0)")
     wb.add_argument("--apply-unblock", action="store_true",
                     help="apply the best in-band part move via apply-changes and append a D-entry to docs/decisions.md")
@@ -586,6 +620,24 @@ def add_parser(sub) -> None:
     cu.add_argument("--method", choices=["ipc2152", "ipc2221"], default="ipc2152")
     cu.add_argument("--json", action="store_true")
     cu.set_defaults(fn=cmd_current)
+
+    rr = ls.add_parser("reroute-region", help="regional rip-up: rip the listed nets in a region, replan them together "
+                       "(escape-plan seeds + handroute A*), commit as ONE apply-changes transaction",
+                       description="Prefer this over routing nets one at a time when nets fight over the same pins "
+                                   "(docs/LAYOUT.md 'Regional rip-up'). Rolls back entirely when refill, DRC or the "
+                                   "gate (islands per net, escape-plan) fails.")
+    rr.add_argument("--region", required=True, metavar="REF|X0,Y0,X1,Y1", help="part (courtyard + margin) or box, mm")
+    rr.add_argument("--ripup", required=True, metavar="NET[,NET..]", help="nets whose copper in the region is replanned")
+    rr.add_argument("--margin", type=float, help="mm around a REF region (default: layout.yaml reroute.margin, 2.0)")
+    rr.add_argument("--rip-fanout", action="store_true",
+                    help="also rip pad-to-via fanout stubs of the region's parts (their nets join the replan)")
+    rr.add_argument("--rounds", type=int, help="replan rounds, failed nets first (default: reroute.rounds, 3)")
+    rr.add_argument("--no-moves", action="store_true", help="no in-band passive moves inside the transaction")
+    rr.add_argument("--dry-run", action="store_true", help="show the plan and validate the change list; no board write")
+    rr.add_argument("--no-native", action="store_true",
+                    help="local writer + gate only, no KiCad refill/DRC (not recommended)")
+    rr.add_argument("--json", action="store_true")
+    rr.set_defaults(fn=cmd_reroute_region)
 
     hr = ls.add_parser("handroute", help="grid A* for tail nets (thin-first by netclass width; prefer pours then retry missed nets), freeze, staged apply")
     hr.add_argument("action", nargs="?", default="status", choices=["status", "route", "freeze", "apply"])

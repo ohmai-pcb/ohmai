@@ -52,7 +52,8 @@ def strip(ref, x, y, nets, pitch=1.0, vertical=True):
             "cy": (-0.7, -0.5, 0.7, L + 0.5) if vertical else (-0.5, -0.7, L + 0.5, 0.7)}
 
 
-def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120)) -> str:
+def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120), inner: int = 0) -> str:
+    """Synthetic board. tracks: (net, a, b, layer[, width]); inner: number of In1..InN copper layers."""
     nets = [""]
     for fp in footprints:
         for p in fp["pads"]:
@@ -67,7 +68,8 @@ def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120)) -> str:
     num = {n: i for i, n in enumerate(nets)}
     out = ['(kicad_pcb\n\t(version 20241229)\n\t(generator "ohmai-fixture")\n\t(generator_version "9.0")',
            '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")',
-           '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n\t\t(25 "Edge.Cuts" user)\n'
+           '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n'
+           + "".join(f'\t\t({2 * k + 2} "In{k}.Cu" signal)\n' for k in range(1, inner + 1)) + '\t\t(25 "Edge.Cuts" user)\n'
            '\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")\n\t)',
            '\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)']
     out += [f'\t(net {i} "{n}")' for i, n in enumerate(nets)]
@@ -98,8 +100,8 @@ def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120)) -> str:
     for i, (vx, vy, net) in enumerate(vias):
         out.append(f'\t(via\n\t\t(at {vx} {vy})\n\t\t(size 0.45)\n\t\t(drill 0.2)\n\t\t(layers "F.Cu" "B.Cu")\n'
                    f'\t\t(net {num[net]})\n\t\t(uuid "{_u(f"via{i}")}")\n\t)')
-    for i, (net, a, b, layer) in enumerate(tracks):
-        out.append(f'\t(segment\n\t\t(start {a[0]} {a[1]})\n\t\t(end {b[0]} {b[1]})\n\t\t(width 0.15)\n'
+    for i, (net, a, b, layer, *w) in enumerate(tracks):
+        out.append(f'\t(segment\n\t\t(start {a[0]} {a[1]})\n\t\t(end {b[0]} {b[1]})\n\t\t(width {w[0] if w else 0.15})\n'
                    f'\t\t(layer "{layer}")\n\t\t(net {num[net]})\n\t\t(uuid "{_u(f"seg{i}")}")\n\t)')
     out.append("\t(embedded_fonts no)\n)\n")
     return "\n".join(out)

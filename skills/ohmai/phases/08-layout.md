@@ -76,6 +76,12 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
    - **Blocked nets: diagnose, fix in band, escalate only out of band.** When handroute leaves a net split, read
      its `blocked` report (or run `ohmai layout why-blocked --net NET --json`). Work the candidates in rank order:
      - `agent`: rip and re-route the named foreign via/track yourself (another net's routing is your job).
+       For a `rehome_pair` / `rehome_set` / `move_reroute`, or whenever two or more nets fight over the same pins,
+       use a **regional rip-up instead of a one-net-at-a-time list**: `ohmai layout reroute-region --region REF
+       --ripup NET1,NET2,... --dry-run`, check islands before/after per net, then re-run without `--dry-run` (ONE
+       transaction with native refill/DRC/gate and rollback; in-band passive moves inside it get D-entries).
+     - To check a specific move set someone proposed, run `why-blocked --try-move "C3:0,0.5;C4:0,0.5"`. Courtyard
+       overlap with any part (inductors included) rejects it, and the report names the collision.
      - `in_band`: run `ohmai layout why-blocked --net NET --apply-unblock`. It applies the move through
        `apply-changes` (native refill/DRC, rollback) and writes the D-entry in `docs/decisions.md`. Paste its
        `apply.summary` line into the phase report / STATUS.md. Do not ask the owner about in-band moves.
@@ -85,7 +91,9 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
        rip-up, `--include-ics`, other island pairs) and only then use `escalate_if_agent_options_fail`.
      - The band is the owner's decision: `autonomous_moves` in `hardware/layout.yaml` is off (0 mm) until the
        owner sets it. Propose a band once (for example passives 0.5 mm, ICs 0) at the start of routing instead of
-       asking about each move. Never self-grant a band, a clearance exception or via-in-pad.
+       asking about each move. Never self-grant a band or via-in-pad, and never propose a clearance-rule
+       change as a fix. For a rule-versus-pitch pin (`pitch_clearance`), try a same-layer end-on escape or a passive
+       move.
 5. **Copper pours & plane continuity / neck-width check**:
    - Run `ohmai layout pour` (or verify via `ohmai check layout` / `ohmai check placement`). Every configured power/ground
      pour is checked with `pourgeom` for `pieces == 1` (zero islands) and `min_neck >= threshold`, reporting the exact

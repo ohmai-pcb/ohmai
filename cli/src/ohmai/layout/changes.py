@@ -142,8 +142,13 @@ def _native(data: dict, board: Path, candidate: Path, work: Path) -> dict:
     return result
 
 
-def apply(cfg: dict, path: Path, dry_run: bool = False) -> dict:
-    """Stage everything, refill both sides, guard, then atomically replace PCB only."""
+COURTYARD_TYPES = ('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard')
+
+
+def apply(cfg: dict, path: Path, dry_run: bool = False, gate=None) -> dict:
+    """Stage everything, refill both sides, guard, then atomically replace PCB only.
+    `gate(filled_candidate: Path) -> [failure, ...]`: extra checks on the refilled candidate (reroute-region:
+    per-net islands, escape-plan); any failure refuses the transaction like a DRC regression."""
     board = Path(cfg['board']).resolve()
     path = path.resolve()
     root = Path(cfg['work_dir']) / 'apply-changes'
@@ -189,8 +194,11 @@ def apply(cfg: dict, path: Path, dry_run: bool = False) -> dict:
         after = json.loads(Path(guard['after_drc']).read_text())
         b, a = native_guard.metrics(before), native_guard.metrics(after)
         for name, report in [('before', before), ('after', after)]:
-            (b if name == 'before' else a)['hole_clearance'] = sum(
+            m = b if name == 'before' else a
+            m['hole_clearance'] = sum(
                 v.get('type') in ('hole_clearance', 'hole_near_hole') for v in report.get('violations', []))
+            # Placement is a hard constraint too: a part move may not add courtyard overlaps.
+            m['courtyards_overlap'] = sum(v.get('type') in COURTYARD_TYPES for v in report.get('violations', []))
         regressions = {key: [b[key], a[key]] for key in b if key != 'unconnected' and a[key] > b[key]}
         data['new_copper'] = result.get('newer_copper', data['new_copper'])
         created = result.get('created_items', {})
@@ -205,6 +213,10 @@ def apply(cfg: dict, path: Path, dry_run: bool = False) -> dict:
                                                 violation=violation))
         result.update(ok=guard['ok'] and not regressions and not result['conflicts'], guard=guard, before=b, after=a,
                       aggregate_regressions=regressions)
+        if gate is not None and result['ok']:
+            failures = list(gate(Path(guard['after_drc']).with_name('filled.kicad_pcb')))
+            result['gate'] = dict(ok=not failures, failures=failures)
+            result['ok'] = not failures
         # Record after-DRC BEFORE deciding rollback, including every rejected net.
         (work / 'after-drc.json').write_text(json.dumps(after, indent=2) + '\n')
         (work / 'before-drc.json').write_text(json.dumps(before, indent=2) + '\n')

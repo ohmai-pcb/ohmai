@@ -85,7 +85,7 @@ def test_passive_fence_deadlock_reports_reasons_and_blockers(tmp_path):
     assert len(res["unescaped"]) == 6 and set(res["unescaped"]) <= set(RIGHT)
     for k in res["unescaped"]:
         r = _rows(res)[k]
-        assert r["kind"] == "unescaped" and r["reason"] in ("packing", "clearance", "courtyard")
+        assert r["kind"] == "unescaped" and r["reason"] in ("packing", "clearance:copper", "clearance:rule", "courtyard")
         assert r["blocking"]
     named = {b.get("ref") for k in res["unescaped"] for b in _rows(res)[k]["blocking"]}
     assert "C1" in named
@@ -159,7 +159,10 @@ def test_net_class_clearance_wider_than_pitch_is_pitch_clearance(tmp_path):
     rows = _rows(res)
     assert rows["20"]["reason"] == "pitch_clearance" and rows["20"]["blocking"][0]["need_mm"] == 0.3
     assert {"19", "21"} <= set(res["unescaped"])          # the neighbours see the same 0.3 mm
-    assert res["notes"] and "custom clearance rule" in res["notes"][0]
+    assert rows["20"]["required_mm"] == 0.3 and rows["20"]["available_mm"] < 0.3 and rows["20"]["blocker_ids"]
+    # Never a rule change: the note offers a same-layer end-on escape or a passive move instead.
+    assert res["notes"] and "same-layer escape" in res["notes"][0] and "no rule change" in res["notes"][0]
+    assert "custom clearance rule" not in res["notes"][0]
     fb = E.placement_feedback(cfg, L.load(pcb), {**res, "pins": [r for r in res["pins"]]})
     assert fb == []                                       # no placement move fixes a rule-vs-pitch conflict
 

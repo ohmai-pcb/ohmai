@@ -51,10 +51,20 @@ part moves with `--apply-unblock`, and ask the owner only for `owner_question`
 items (see [LAYOUT.md](../LAYOUT.md#blocked-routes-and-autonomy-bands-ohmai-layout-why-blocked)).
 Do not re-run the same route unchanged: that counts against the 3-try cap.
 
+Prefer a regional rip-up to one-net-at-a-time lists. When several nets compete for the same pins
+(a fine-pitch IC's escape ring, a crowded passive cluster), rip and replan them together:
+`ohmai layout reroute-region --region U1 --ripup NET1,NET2,... --dry-run`, then run it again without
+`--dry-run`. It seeds the replan with the escape plan, adds in-band passive moves inside the same
+transaction (with D-entries), and commits everything as ONE apply-changes transaction with native
+refill, DRC and an islands gate, rolling back on any failure. A why-blocked `rehome_pair` /
+`rehome_set` / `move_reroute` candidate already names the nets to list in its `how` line. Do not
+route those nets one by one in a loop: each pass rips copper the next net needs.
+
 Before routing around a fine-pitch IC (0.4/0.5 mm QFN, QFP, DFN, SOIC), run
 `ohmai layout escape-plan REF`. Fix unescaped pins first: apply in-band placement
-moves with `--apply-unblock`, collect `owner_question` moves, and treat
-`pitch_clearance` as a rule-versus-package conflict for the owner. Then
+moves with `--apply-unblock`, and collect `owner_question` moves. Treat
+`pitch_clearance` as a pin that needs a same-layer end-on escape, hot-loop / locked copper or a passive
+move. Never propose a clearance-rule change as a fix. Then
 `--write-reservations` so handroute and fanout keep each pin's escape free while
 power copper and other nets go in (see
 [LAYOUT.md](../LAYOUT.md#escape-planning-ohmai-layout-escape-plan)).

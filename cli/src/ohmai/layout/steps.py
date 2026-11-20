@@ -372,7 +372,8 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
     # Escape reservations (escape-plan --write-reservations): other nets' reserved stubs / via sites are
     # obstacles; a pad's own reservation is same-net copper and never blocks it.
     from . import escapeplan as _ep
-    res_tracks, res_vias = _ep.reservation_copper(_ep.load_reservations(cfg))
+    fo_reserved = _ep.active_reservations(cfg, b)
+    res_tracks, res_vias = _ep.reservation_copper(fo_reserved)
     fo_segments = list(b.segments) + res_tracks
     fo_vias = list(b.vias) + res_vias
 
@@ -440,9 +441,38 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
 
         return sorted(base, key=_away)
 
+    own_sites = {(str(r.get("ref")), str(r.get("pin"))): r for r in fo_reserved if r.get("via")}
+
+    def _try_reserved(pad, planned: list[dict], holes: list, stub_layer: str) -> dict | None:
+        """Steer to the pin's own escape-plan via site first (the plan already staggered it against its
+        neighbours); fall back to the angle search when the site no longer passes the fanout checks."""
+        r = own_sites.get((str(pad.ref), str(pad.num)))
+        if r is None or r.get("net") != pad.net:
+            return None
+        vx, vy = round(float(r["via"][0]), 4), round(float(r["via"][1]), 4)
+        cand_d, cand_h = float(r.get("via_d") or rules["via_d"]), float(r.get("drill") or rules["via_h"])
+        cand_w = float(r.get("width") or thin_stub)
+        if eb and (vx - cand_d / 2 < eb[0] + edge_cl or vx + cand_d / 2 > eb[2] - edge_cl or
+                   vy - cand_d / 2 < eb[1] + edge_cl or vy + cand_d / 2 > eb[3] - edge_cl):
+            return None
+        if any(math.hypot(vx - hx, vy - hy) < (cand_h / 2 + hr + hole_hole) for hx, hy, hr in holes):
+            return None
+        if _fanout_excluded(pad, vx, vy, cand_d, cand_w, circles):
+            return None
+        if not _fanout_escape_ok(pad=pad, vx=vx, vy=vy, via_d=cand_d, stub_w=cand_w, stub_layer=stub_layer,
+                                 rules=rules, all_pads=all_pads, segments=fo_segments, vias=fo_vias, zones=zones,
+                                 planned=planned, pad_gap=pad_gap):
+            return None
+        return {"ref": pad.ref, "pad": pad.num, "net": pad.net, "x": vx, "y": vy, "pad_x": pad.x, "pad_y": pad.y,
+                "layer": stub_layer, "size": cand_d, "drill": cand_h, "width": cand_w, "via_relaxed": False,
+                "reserved_site": True}
+
     def _try_place(pad, planned: list[dict], holes: list, n_ang: int | None = None) -> dict | None:
         stub_layer = pad.layers[0] if pad.layers else "F.Cu"
         n_ang = int(n_ang or angles)
+        site = _try_reserved(pad, planned, holes, stub_layer)
+        if site is not None:
+            return site
         for attempt_i, (cand_d, cand_h, cand_w) in enumerate(_size_attempts_for(pad)):
             for r_step in steps:
                 dist = max(pad.w, pad.h) / 2 + cand_d / 2 + r_step
@@ -642,6 +672,7 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
         "dry_run": dry_run,
         "vias_added": len(planned_vias),
         "vias_relaxed": sum(1 for v in planned_vias if v.get("via_relaxed")),
+        "reserved_sites": sum(1 for v in planned_vias if v.get("reserved_site")),
         "vias": planned_vias,
         "skipped": skipped,
         "skipped_count": len(skipped),
@@ -1587,7 +1618,8 @@ def run_handroute(
         target_nets = _sort_handroute_nets(rules, list(target_nets))
         res = float((cfg.get("grid") or {}).get("res", 0.05))
         eb = board.edge_box or (95.0, 95.0, 125.0, 155.0)
-        layers = list(cfg.get("signal_layers") or ["F.Cu", "B.Cu"])
+        from . import layers as layers_mod
+        layers = layers_mod.routing_layers(cfg, pcb)
         routed: dict[str, list[dict]] = {}
         remaining_islands: dict[str, int] = {}
         initial_islands: dict[str, int] = {}
@@ -1597,7 +1629,7 @@ def run_handroute(
         # Escape reservations (ohmai layout escape-plan --write-reservations): other nets' reserved stubs and
         # via sites stay free. Only consumed when the sidecar exists.
         from . import escapeplan as _ep
-        reserved = _ep.load_reservations(cfg)
+        reserved = _ep.active_reservations(cfg, board)
         import numpy as np
 
         hr = cfg.get("handroute") or {}
@@ -1641,10 +1673,10 @@ def run_handroute(
                 float(rules.get("hole_hole", rules.get("hole_to_hole", 0.25))),
                 res,
             )
-            cost_mult = {
-                li: (1.0 if li == 0 else float((hr.get("inner") or {}).get("cost", 4.0)))
-                for li in layer_idxs
-            }
+            # Equal layer weight unless the project says otherwise (handroute.inner.cost / layer_cost).
+            cost_mult = layers_mod.layer_costs(cfg, layers)
+            rule_pen = layers_mod.rule_penalty(cfg, board, net_name, layers, g)
+            plane_idx = [i for i, n in enumerate(layers) if n in layers_mod.plane_layers(cfg)]
             best = None  # (remaining, track_w, paths) — prefer fewer remaining islands
             for track_w in try_widths:
                 if budget.reason:
@@ -1655,8 +1687,8 @@ def run_handroute(
                 obstacles = obst_mod.build(
                     board, net_name, layers, rules, g, eb, track_w, via_d_net, float(nc["via_h"]),
                     planes=cfg.get("planes") or {}, fresh_tracks=fresh_tracks, fresh_vias=fresh_vias,
-                    reservations=reserved,
-                )
+                    reservations=reserved, pour_vias=bool(hr.get("pour_vias", False)),
+                ) + layers_mod.rule_obstacles(cfg, board, net_name, layers, g)
                 free, viaok = obst_mod.rasterize(obstacles, g, layer_idxs)
                 # Never reopen foreign clearance envelopes under own copper. Pads
                 # already inside a safety envelope may have no legal escape; do not
@@ -1682,9 +1714,18 @@ def run_handroute(
                             continue
                         path = grid_mod.astar(
                             free, viaok, starts, goals, layer_idxs, cost_mult, res,
-                            via_cost, pitch, max_expand=int(hr.get("max_expand", 2_500_000)),
+                            via_cost, pitch, pen=rule_pen, max_expand=int(hr.get("max_expand", 2_500_000)),
                             budget=budget,
                         )
+                        if path and plane_idx and layers_mod.run_violations(cfg, layers,
+                                                                            grid_mod.simplify(path, g.xy)):
+                            # Too long on a dedicated plane layer: retry without the plane layers.
+                            nop = {li: (np.zeros_like(a) if li in plane_idx else a) for li, a in free.items()}
+                            path = grid_mod.astar(
+                                nop, viaok, starts, goals, layer_idxs, cost_mult, res,
+                                via_cost, pitch, pen=rule_pen, max_expand=int(hr.get("max_expand", 2_500_000)),
+                                budget=budget,
+                            )
                         if not path:
                             continue
                         path_cells = set(path)

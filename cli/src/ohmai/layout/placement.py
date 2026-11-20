@@ -88,6 +88,7 @@ class Via:
     d: float  # outer diameter (from via size); public meaning unchanged
     net: str
     drill: float = 0.0
+    locked: bool = False
 
     @property
     def size(self) -> float:
@@ -104,6 +105,7 @@ class Track:
     x1: float
     y1: float
     width: float
+    locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,6 +146,20 @@ def rotate(x: float, y: float, deg: float) -> tuple[float, float]:
     a = math.radians(deg)
     c, s = math.cos(a), math.sin(a)
     return x * c + y * s, -x * s + y * c
+
+
+def _locked(node) -> bool:
+    """KiCad 9 `(locked yes)` child, or the older bare `locked` token after the item keyword."""
+    if "locked" in node[1:3]:
+        return True
+    lk = sexp.first(node, "locked")
+    return bool(lk) and (len(lk) < 2 or lk[1] == "yes")
+
+
+def rot_box(b, x: float, y: float, rot: float):
+    """Footprint-relative box (x0, y0, x1, y1) -> board box (axis-aligned bounds after rotation, then offset)."""
+    pts = [rotate(px, py, rot) for px, py in ((b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]))]
+    return (x + min(p[0] for p in pts), y + min(p[1] for p in pts), x + max(p[0] for p in pts), y + max(p[1] for p in pts))
 
 
 def _f(node, key, n=2, default=None):
@@ -415,7 +431,8 @@ def load(path: Path) -> Board:
     for v in sexp.find(tree, "via"):
         at, sz, n = sexp.first(v, "at"), sexp.first(v, "size"), sexp.first(v, "net")
         net = (n[2] if len(n) > 2 else nets.get(n[1], "")) if n else ""
-        vias.append(Via(float(at[1]), float(at[2]), float(sz[1]) if sz else 0.0, net, drill=_drill(v)))
+        vias.append(Via(float(at[1]), float(at[2]), float(sz[1]) if sz else 0.0, net, drill=_drill(v),
+                        locked=_locked(v)))
     tracks = []
     segments: list[Track] = []
     for t in sexp.find(tree, "segment") + sexp.find(tree, "arc"):
@@ -426,7 +443,7 @@ def load(path: Path) -> Board:
         a, b = _f(t, "start"), _f(t, "end")
         w = _f(t, "width", n=1)
         if a and b:
-            segments.append(Track(tnet, tlay, a[0], a[1], b[0], b[1], w[0] if w else 0.0))
+            segments.append(Track(tnet, tlay, a[0], a[1], b[0], b[1], w[0] if w else 0.0, locked=_locked(t)))
     pts = []
     for g in tree:
         if isinstance(g, list) and g and g[0].startswith("gr_") and _layer(g) == "Edge.Cuts":

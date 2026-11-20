@@ -38,6 +38,42 @@ Historical internal project names are anonymized aliases, not public repositorie
 - `ohmai check escape-plan` (phase 8, after escape-room): fails on any unescaped pin of
   `layout.yaml escape_plan.refs`; skipped when the list is empty.
 - `ohmai.layout.blocked.apply_unblock` takes a goal text and D-entry builder so other tools reuse it.
+- `ohmai layout reroute-region --region REF|x0,y0,x1,y1 --ripup NET[,..] [--rip-fanout] [--dry-run]`:
+  regional rip-up. It rips the listed nets' copper in the region and replans them together, seeded with the
+  escape plan's staggered via sites, using handroute A* with failed nets first. In-band passive moves can
+  join the plan with D-entries; out-of-band moves become owner questions. The plan is committed as ONE
+  apply-changes transaction (native refill, DRC, a gate on per-net islands and escape-plan) with full
+  rollback. The report shows islands per net before, after the rip and after the replan.
+- why-blocked, from field feedback:
+  - skip sets of 1-3 foreign runs, kept only when every removed net re-routes (`rehome_confirmed`);
+  - candidate parts taken from the whole blocking alley, with 2-move combinations;
+  - `move_reroute`, which moves parts, rips their attached copper and re-routes it with the target in one
+    confirmed candidate, applied as one transaction;
+  - `pair.reason` with `--from/--to`;
+  - `--try-move REF:DX,DY[;..]` to evaluate a proposed move set;
+  - blocker `reason` tags `clearance:copper` / `clearance:rule` with `required_mm`;
+  - a finer `grid.diagnose_res` (0.025 mm).
+- Placement is a hard constraint: candidate moves check courtyards of every part (inductors included).
+  apply-changes, including `--dry-run`, now refuses any increase in `courtyards_overlap` /
+  `pth_inside_courtyard` / `npth_inside_courtyard`.
+- Layers:
+  - without explicit `signal_layers`, routing uses every board copper layer, and inner layers cost the same as
+    outer ones (`handroute.inner.cost` 1.0, `layer_cost`);
+  - new `handroute.layer_rules` (forbid or cost per layer, by box, part courtyard or net regex);
+  - `handroute.pour_vias` (a foreign pour no longer blocks via sites).
+- Obstacle raster: grown rectangles block cells by cell centre, like pad shapes, so exact-fit pin escapes stay
+  open.
+- Escape plan:
+  - pins whose copper is locked (or whose net matches `escape_plan.keep_nets`) are `existing_locked`, also
+    with `--unrouted`;
+  - `escape_room.parts[].skip_nets` counts as skipped;
+  - reasons are `clearance:copper` / `clearance:rule` / `pitch_clearance` (with `required_mm` /
+    `available_mm`) plus `blocker_ids`;
+  - notes never suggest a clearance-rule change.
+- Fanout steers each pin to its own reserved escape site first, and reservations drop automatically for pins
+  that already carry copper.
+- Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
+  `placement._rot_box`; now `placement.rot_box`).
 
 ## 0.2.0 (2026-11-13)
 

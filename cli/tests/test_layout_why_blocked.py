@@ -168,13 +168,14 @@ def test_apply_in_band_local_moves_part_and_logs_decision(tmp_path):
     out = blocked.apply_unblock(cfg, rep, native=False)
     assert out["applied"] and out["local_check"] == "pass" and out["decision"]["id"] == "D-008"
     assert out["summary"].startswith("D-008: moved C1")
-    assert out["move"]["vector_mm"] == [0.75, 0.0]
+    vx = out["move"]["vector_mm"][0]   # the door is symmetric: W and E tie
+    assert abs(vx) == 0.75 and out["move"]["vector_mm"][1] == 0.0
     moved = L.load(pcb).footprints["C1"]
-    assert abs(moved.x - 110.75) < 1e-6 and abs(moved.y - 110.25) < 1e-6
+    assert abs(moved.x - (110 + vx)) < 1e-6 and abs(moved.y - 110.25) < 1e-6
     log = (tmp_path / "docs" / "decisions.md").read_text()
     assert "## D-008: In-band move C1" in log and "ohmai-decision:" in log
     machine = json.loads(log.split("<!-- ohmai-decision: ")[1].split(" -->")[0])
-    assert machine["ref"] == "C1" and machine["band_mm"] == 0.75 and machine["to"] == [110.75, 110.25]
+    assert machine["ref"] == "C1" and machine["band_mm"] == 0.75 and machine["to"] == [110 + vx, 110.25]
     # The routed net is now reachable on the moved board.
     assert blocked.diagnose(cfg, "SIG", moves=False)["status"] == "reachable"
 
@@ -258,7 +259,7 @@ def test_part_carrying_the_routed_net_is_rebuilt_when_moved(tmp_path):
     assert rep["status"] == "blocked"
     assert any(b.get("ref") == "C3" and b.get("pad") == "2" for b in rep["blockers"])
     moves = [c for c in rep["candidates"] if c["action"] == "move_part"]
-    assert moves and moves[0]["ref"] == "C3" and moves[0]["vector_mm"] == [0.75, 0.0]
+    assert moves and moves[0]["ref"] == "C3" and moves[0]["vector_mm"] in ([0.75, 0.0], [-0.75, 0.0])
 
 
 def test_two_walls_need_a_pair_rehome(tmp_path):
@@ -293,5 +294,5 @@ def test_apply_in_band_native_end_to_end(tmp_path):
     assert dry["apply_changes"]["ok"] and not dry["applied"] and pcb.read_bytes() == before, dry
     done = blocked.apply_unblock(cfg, rep)
     assert done["applied"] and done["decision"]["id"] == "D-001", done
-    assert abs(L.load(pcb).footprints["C1"].x - 110.75) < 1e-6
+    assert abs(abs(L.load(pcb).footprints["C1"].x - 110) - 0.75) < 1e-6
     assert "native refill/DRC passed" in (tmp_path / "docs" / "decisions.md").read_text()
