@@ -23,10 +23,23 @@ Historical internal project names are anonymized aliases, not public repositorie
   line for the phase report. `--no-native` is a local-check-only fallback.
 - Layout phase procedure and router guide: agents fix in-band items themselves and escalate only
   out-of-band ones, batched.
+- `ohmai layout escape-plan REF[,REF2] [--board PCB | --staged] [--json]`: joint escape planning for
+  QFN/QFP/DFN/SOIC-class parts (0.4/0.5 mm pitch). Every connected signal pin gets a via site (net-class
+  size, no via-in-pad) or an F-layer stub to open space / a same-net pad, checked geometrically against
+  net-class clearances, existing copper, keepouts, courtyards, the board edge and the other pins'
+  reservations (hole-to-hole and copper). Greedy plus a budgeted branch-and-bound staggers via rings.
+  Pour, existing, nc and single-pin pins are classified; unescaped pins carry a reason (packing,
+  clearance, courtyard, keepout, pitch_clearance, ...) and the blocking objects.
+- Placement feedback: small cardinal moves of nearby passives, confirmed by re-running the planner
+  ("move C1 0.5 mm E frees 9 via slot(s), escapes pin(s) 18,...") with the autonomy bands; `--apply-unblock`
+  applies the best in-band move through apply-changes with a D-entry. `--unrouted` plans as if before routing.
+- `--write-reservations`: opt-in sidecar `hardware/layout/escape-reservations.json`; handroute,
+  why-blocked and fanout keep other nets' reserved stubs and via sites free while it exists.
+- `ohmai check escape-plan` (phase 8, after escape-room): fails on any unescaped pin of
+  `layout.yaml escape_plan.refs`; skipped when the list is empty.
+- `ohmai.layout.blocked.apply_unblock` takes a goal text and D-entry builder so other tools reuse it.
 
-## 0.2.0 (unreleased)
-
-The `v0.2.0` tag is created at release; until then the install lines that pin `@v0.2.0` do not resolve.
+## 0.2.0 (2026-11-13)
 
 - Roadmap: v0.2 is now layout tooling, plugin and public release. Dogfood of a real board
   through rev-A, a frozen rev-A golden project, multi-unit symbols, and dense QFN

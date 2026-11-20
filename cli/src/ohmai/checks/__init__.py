@@ -78,6 +78,7 @@ from ohmai.checks import (  # noqa: E402,F401
     decisions,
     docs,
     escape,
+    escapeplan,
     fab,
     gencheck,
     layout,

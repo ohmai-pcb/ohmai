@@ -53,6 +53,21 @@ DEFAULTS: dict = {
     "autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "require_decision_log": True,
                          "passive_prefixes": ["R", "C", "L", "FB"], "ic_prefixes": ["U", "IC", "Q"],
                          "steps": [0.25, 0.5, 0.75]},
+    # Escape planning for fine-pitch ICs (docs/LAYOUT.md "Escape planning"; check `escape-plan`).
+    "escape_plan": {
+        "refs": [],                    # parts the escape-plan check covers (empty: check skipped)
+        "pour_nets": None,             # regex list; default: layout planes + nets with a filled zone
+        "skip_nets": [],               # regex list of nets that need no escape (e.g. handled by fanout)
+        "prefer": "via",               # via | stub: what a pin takes when both are free
+        "stub_len": 1.0,               # mm beyond the toe for a stub to open space
+        "via_reach": 1.6,              # mm: farthest via site from the toe
+        "lateral": 1.0,                # mm: farthest sideways offset of a via site from the pin axis
+        "step": 0.1,                   # candidate grid, mm
+        "open_reach": 2.5,             # mm from the part courtyard that counts as open space
+        "via_in_courtyard": False,     # allow via sites inside other parts' courtyards
+        "reservations": "hardware/layout/escape-reservations.json",
+        "max_parts": 6,                # passives tried by placement feedback
+    },
     "escape_room": None,
     "placement": None,
     "critical_loops": [],
@@ -98,6 +113,7 @@ def load(project, path: Path | None = None) -> dict:
     if cfg["pour"] is not None:
         cfg["pour"] = _merge({**POUR_DEFAULTS, "local": POUR_DEFAULTS["local"]}, cfg["pour"], "layout.pour")
     _check_autonomy(cfg["autonomous_moves"])
+    _check_escape_plan(cfg["escape_plan"])
     cfg["_file"] = str(path) if path.is_file() else None
     root = project.root
     cfg["root"] = str(root)
@@ -126,6 +142,25 @@ def _check_autonomy(band: dict) -> None:
     for key in ("passive_prefixes", "ic_prefixes"):
         if not isinstance(band[key], list) or not all(isinstance(p, str) and p for p in band[key]):
             raise ConfigError(f"layout.autonomous_moves.{key}: expected a list of reference prefixes")
+
+
+def _check_escape_plan(ep: dict) -> None:
+    if ep["prefer"] not in ("via", "stub"):
+        raise ConfigError(f"layout.escape_plan.prefer: expected via or stub, got {ep['prefer']!r}")
+    for key in ("stub_len", "via_reach", "lateral", "step", "open_reach"):
+        v = ep[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 10:
+            raise ConfigError(f"layout.escape_plan.{key}: expected a number of mm in (0, 10], got {v!r}")
+    if ep["step"] < 0.02:
+        raise ConfigError("layout.escape_plan.step: at least 0.02 mm")
+    for key in ("refs", "skip_nets"):
+        if not isinstance(ep[key], list) or not all(isinstance(x, str) for x in ep[key]):
+            raise ConfigError(f"layout.escape_plan.{key}: expected a list of strings")
+    if ep["pour_nets"] is not None and (not isinstance(ep["pour_nets"], list)
+                                        or not all(isinstance(x, str) for x in ep["pour_nets"])):
+        raise ConfigError("layout.escape_plan.pour_nets: expected a list of regexes")
+    if not isinstance(ep["via_in_courtyard"], bool):
+        raise ConfigError("layout.escape_plan.via_in_courtyard: expected true or false")
 
 
 def resolve_rules(cfg: dict) -> dict:

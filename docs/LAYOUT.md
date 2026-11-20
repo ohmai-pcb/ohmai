@@ -171,6 +171,91 @@ Example (trimmed):
  "owner_questions": []}
 ```
 
+### Escape planning (`ohmai layout escape-plan`)
+
+`ohmai layout escape-plan U1[,U2] [--board PCB | --staged] [--json]` reserves a legal escape for
+every connected signal pin of QFN/QFP/DFN/SOIC-class parts (built for 0.4 / 0.5 mm pitch) before
+any copper goes down. It is read-only and needs no KiCad. Each pin gets one of:
+
+- `via`: a stub from the toe to a via site (size from the pin's net class), no via-in-pad;
+- `stub`: an F-layer stub straight (or slightly doglegged) to open space, or straight to a nearby
+  pad of the same net (`to: C5.1`);
+- `pour` (net in `pour_nets`), `existing` (copper already on the pin), `nc`, `single_pin`,
+  `skipped` (`skip_nets`), `exposed_pad`;
+- `unescaped`, with `reason` and `blocking` objects: `packing` (legal sites exist but the other
+  pins' reservations take them; `blocking` names those pins), `clearance` (foreign copper or pads),
+  `courtyard`, `keepout`, `board_edge`, `no_open_space`, or `pitch_clearance` (the net-class
+  clearance to a neighbour pin is larger than the pitch allows even for the neck inside the pad;
+  no placement move helps, only a rule or package change, which is the owner's call).
+
+Legality is geometric (shapely, not the raster): every stub and via clears foreign pads, tracks,
+vias, filled zones of non-plane nets, unfilled zone outlines and `keepouts` by the KiCad clearance
+(max of both net classes, `pad_clearances`), vias stay out of other parts' courtyards
+(`via_in_courtyard: false`) and off the board edge. The pins are solved jointly: copper clearance
+between different nets and hole-to-hole between all vias. A most-constrained-first greedy pass
+goes first; if pins are left over, a budgeted branch-and-bound with forward checking searches for
+the assignment that escapes the most pins, which staggers via rings at fine pitch.
+
+Placement feedback: for unescaped pins (except `pitch_clearance`) the nearby passives (named
+blockers first, then those within `via_reach` + 1 mm) are moved by each `autonomous_moves.steps`
+size in each cardinal direction. A move must pass the same local check as why-blocked, then the
+planner re-runs on the moved board. Per part and direction the smallest step that frees the most
+pins is kept, e.g. `move C1 0.5 mm E frees 9 via slot(s), escapes pin(s) 18,19,20,21,22,23`
+(`via slots`: a greedy count of legal via sites one via pitch apart). Each move has the same
+`autonomy` value as why-blocked (`in_band`, `needs_rip`, `owner_question` with the question text).
+`--apply-unblock [--dry-run] [--no-native]` applies the best `in_band` move through apply-changes,
+appends a D-entry ("to escape U1 pins ...") and re-plans; `--include-ics` also tries other parts;
+`--no-moves` skips the feedback. `--unrouted` plans as if before routing (signal tracks and vias
+ignored, pour nets keep theirs), which is useful for checking an already-routed board.
+
+Reservations (opt-in): `--write-reservations` writes the plan to
+`hardware/layout/escape-reservations.json` (`escape_plan.reservations`). While the file exists,
+handroute (and why-blocked) treat other nets' reserved stubs and via sites as copper, and fanout
+rejects escapes that would violate them; a pin's own reservation never blocks its net. Delete the
+file, or re-run with `--write-reservations`, to release or refresh it. Fanout does not yet steer
+to the reserved site itself.
+
+Gate check: `ohmai check escape-plan` (phase 8, after `escape-room`) fails on any unescaped pin of
+the parts in `escape_plan.refs`; it is skipped when the list is empty. Pins that already have
+copper count as escaped, so the check holds on a routed board too.
+
+```yaml
+escape_plan:
+  refs: [U1, U3]          # parts the check covers (empty: check skipped)
+  pour_nets: null         # regex list; default: layout planes + nets with a filled zone
+  skip_nets: []           # regex list of nets that need no escape
+  prefer: via             # via | stub, when both are free
+  stub_len: 1.0           # mm beyond the toe for a stub to open space
+  via_reach: 1.6          # mm, farthest via site beyond the toe
+  lateral: 1.0            # mm, farthest sideways offset of a via site
+  step: 0.1               # candidate grid, mm
+  open_reach: 2.5         # mm beyond the part courtyard that counts as open space
+  via_in_courtyard: false
+  reservations: hardware/layout/escape-reservations.json
+  max_parts: 6            # passives tried by placement feedback
+```
+
+Example (trimmed, `--json`):
+
+```json
+{"ref": "U1", "escaped": 4, "unescaped": ["18", "19", "20", "21", "22", "23"],
+ "summary": {"via": 4, "unescaped": 6, "pour": 1, "exposed_pad": 1, "nc": 20},
+ "pins": [{"pin": "17", "net": "/S17", "kind": "via", "stub": [[112.25, 111.4], [112.45, 111.7]],
+           "layer": "F.Cu", "width": 0.15, "via": [112.45, 111.7], "via_d": 0.45, "drill": 0.2},
+          {"pin": "18", "net": "/S18", "kind": "unescaped", "legal_sites": 0, "reason": "courtyard",
+           "blocking": [{"kind": "courtyard", "name": "courtyard C1", "ref": "C1"},
+                        {"kind": "pad", "name": "pad C1.1", "net": "/P1", "ref": "C1"}]}],
+ "feedback": [{"rank": 1, "action": "move_part", "ref": "C1", "class": "passive", "from": [113.0, 110.0],
+               "to": [113.5, 110.0], "vector_mm": [0.5, 0.0], "direction": "E", "distance_mm": 0.5,
+               "escapes_pins": ["18", "19", "20", "21", "22", "23"], "via_slots_gained": 9,
+               "still_unescaped": [], "confirmed": true, "local_check": "pass", "autonomy": "in_band",
+               "text": "move C1 0.5 mm E frees 9 via slot(s), escapes pin(s) 18,19,20,21,22,23",
+               "how": "ohmai layout escape-plan U1 --apply-unblock (native refill/DRC via apply-changes)"}]}
+```
+
+Not modelled yet: corridor capacity for stubs that must run between other parts after leaving
+open space, via-in-pad, and blind/buried vias.
+
 ### Fanout selection and protected areas
 
 `--nets '^GND$'` selects only matching pads, overriding the configured escape refs;

@@ -369,6 +369,12 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
     ]
     eb = b.edge_box
     zones = _zone_obstacles(pcb)
+    # Escape reservations (escape-plan --write-reservations): other nets' reserved stubs / via sites are
+    # obstacles; a pad's own reservation is same-net copper and never blocks it.
+    from . import escapeplan as _ep
+    res_tracks, res_vias = _ep.reservation_copper(_ep.load_reservations(cfg))
+    fo_segments = list(b.segments) + res_tracks
+    fo_vias = list(b.vias) + res_vias
 
     escape_specs = fo.get("escape") or []
     target_refs = {spec["ref"] for spec in escape_specs if isinstance(spec, dict) and "ref" in spec}
@@ -452,7 +458,7 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
                         continue
                     if not _fanout_escape_ok(
                         pad=pad, vx=vx, vy=vy, via_d=cand_d, stub_w=cand_w, stub_layer=stub_layer,
-                        rules=rules, all_pads=all_pads, segments=b.segments, vias=b.vias, zones=zones,
+                        rules=rules, all_pads=all_pads, segments=fo_segments, vias=fo_vias, zones=zones,
                         planned=planned, pad_gap=pad_gap,
                     ):
                         continue
@@ -499,7 +505,7 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
                         continue
                     if not _fanout_escape_ok(
                         pad=pad_a, vx=ax, vy=ay, via_d=da, stub_w=wa, stub_layer=stub_layer_a,
-                        rules=rules, all_pads=all_pads, segments=b.segments, vias=b.vias, zones=zones,
+                        rules=rules, all_pads=all_pads, segments=fo_segments, vias=fo_vias, zones=zones,
                         planned=planned, pad_gap=pad_gap,
                     ):
                         continue
@@ -1588,6 +1594,10 @@ def run_handroute(
         # Copper laid earlier in this call — later nets must clear it.
         fresh_tracks: list[dict] = []
         fresh_vias: list[dict] = []
+        # Escape reservations (ohmai layout escape-plan --write-reservations): other nets' reserved stubs and
+        # via sites stay free. Only consumed when the sidecar exists.
+        from . import escapeplan as _ep
+        reserved = _ep.load_reservations(cfg)
         import numpy as np
 
         hr = cfg.get("handroute") or {}
@@ -1645,6 +1655,7 @@ def run_handroute(
                 obstacles = obst_mod.build(
                     board, net_name, layers, rules, g, eb, track_w, via_d_net, float(nc["via_h"]),
                     planes=cfg.get("planes") or {}, fresh_tracks=fresh_tracks, fresh_vias=fresh_vias,
+                    reservations=reserved,
                 )
                 free, viaok = obst_mod.rasterize(obstacles, g, layer_idxs)
                 # Never reopen foreign clearance envelopes under own copper. Pads

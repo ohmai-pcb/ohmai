@@ -51,6 +51,12 @@ NOTE = ("Reachability is a flood fill over the router's own obstacle raster at t
 
 
 # ---------------------------------------------------------------- connectivity
+def _reservations(cfg: dict) -> list[dict]:
+    from . import escapeplan
+
+    return escapeplan.load_reservations(cfg)
+
+
 def label(free: dict, viaok: np.ndarray) -> np.ndarray:
     """Component label per (layer, y, x); -1 where blocked. Run-length union-find (no scipy)."""
     lis = sorted(free)
@@ -158,7 +164,7 @@ class Scene:
         self.g = g
         self.obstacles = O.build(board, net, self.layers, rules, g, eb, self.track_w, self.via_d, self.via_h,
                                  planes=cfg.get("planes") or {}, fresh_tracks=self.fresh_tracks,
-                                 fresh_vias=self.fresh_vias)
+                                 fresh_vias=self.fresh_vias, reservations=_reservations(cfg))
         self.counts = O.Counts(g, self.layer_idxs, self.obstacles)
         self.free, self.viaok = self.counts.free()
         inset = nc["min_width"] / 2 + 0.002
@@ -780,8 +786,11 @@ def append_decision(root: Path, entry_for_id) -> tuple[str, Path]:
     return did, log
 
 
-def apply_unblock(cfg: dict, rep: dict, *, dry_run: bool = False, native: bool = True) -> dict:
-    """Apply the best in-band part move of a why-blocked report; everything else stays a question."""
+def apply_unblock(cfg: dict, rep: dict, *, dry_run: bool = False, native: bool = True, goal: str | None = None,
+                  entry_fn=None, tool: str = "why-blocked") -> dict:
+    """Apply the best in-band part move of a why-blocked report; everything else stays a question.
+    `rep` only needs `candidates` (ranked, with `autonomy`); escape-plan passes its placement feedback with its
+    own `goal` text and D-entry builder `entry_fn(did, cand, band, when, native)`."""
     from . import changes
 
     band = band_of(cfg)
@@ -799,7 +808,7 @@ def apply_unblock(cfg: dict, rep: dict, *, dry_run: bool = False, native: bool =
     rules = cfg.get("rules_resolved") or {}
     fp = board.footprints.get(cand["ref"])
     if fp is None or abs(fp.x - cand["from"][0]) > 1e-4 or abs(fp.y - cand["from"][1]) > 1e-4:
-        out["reason"] = f"{cand['ref']} moved since the diagnosis; re-run why-blocked"
+        out["reason"] = f"{cand['ref']} moved since the diagnosis; re-run {tool}"
         return out
     base_why = set(move_violations(board, rules, cand["ref"], fp.x, fp.y))
     why = [w for w in move_violations(board, rules, cand["ref"], *cand["to"]) if w not in base_why]
@@ -844,15 +853,18 @@ def apply_unblock(cfg: dict, rep: dict, *, dry_run: bool = False, native: bool =
     when = date.today().isoformat()
     root = Path(cfg.get("root") or board_path.parent)
     if applied and band.get("require_decision_log", True):
-        did, log = append_decision(root, lambda d: decision_entry(d, rep["net"], cand, band, rep, when,
-                                                                       native=native))
+        if entry_fn is not None:
+            did, log = append_decision(root, lambda d: entry_fn(d, cand, band, when, native))
+        else:
+            did, log = append_decision(root, lambda d: decision_entry(d, rep["net"], cand, band, rep, when,
+                                                                           native=native))
         out["decision"] = {"id": did, "log": str(log)}
     else:
         did = "D-xxx"
         out["decision"] = None
     vec = cand["vector_mm"]
     out["summary"] = (f"{did}: moved {cand['ref']} ({vec[0]:+.2f}, {vec[1]:+.2f}) mm "
-                      f"{_fmt_xy(cand['from'])} -> {_fmt_xy(cand['to'])} to route {rep['net']} "
+                      f"{_fmt_xy(cand['from'])} -> {_fmt_xy(cand['to'])} to {goal or 'route ' + str(rep.get('net'))} "
                       f"(in-band {cand['class']} move, autonomy band {band['passives_mm' if cand['class'] == 'passive' else 'ics_mm']:.2f} mm"
                       f"{', native DRC pass' if native else ', local check only'})")
     if dry_run:

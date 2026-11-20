@@ -51,6 +51,14 @@ part moves with `--apply-unblock`, and ask the owner only for `owner_question`
 items (see [LAYOUT.md](../LAYOUT.md#blocked-routes-and-autonomy-bands-ohmai-layout-why-blocked)).
 Do not re-run the same route unchanged: that counts against the 3-try cap.
 
+Before routing around a fine-pitch IC (0.4/0.5 mm QFN, QFP, DFN, SOIC), run
+`ohmai layout escape-plan REF`. Fix unescaped pins first: apply in-band placement
+moves with `--apply-unblock`, collect `owner_question` moves, and treat
+`pitch_clearance` as a rule-versus-package conflict for the owner. Then
+`--write-reservations` so handroute and fanout keep each pin's escape free while
+power copper and other nets go in (see
+[LAYOUT.md](../LAYOUT.md#escape-planning-ohmai-layout-escape-plan)).
+
 Island counts (`initial_islands` / `predicted_islands`) are meant to match
 KiCad connectivity on the stored fill, including custom pads and inner-layer
 pours. Refill first if the pours are stale. Do not treat a dry-run prediction

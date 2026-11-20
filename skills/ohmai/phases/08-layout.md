@@ -44,6 +44,15 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
    - **Stage C — MCU, flash/crystal & escape fanout**: Place the MCU, flash, crystal, and per-pin decoupling caps.
      Run `ohmai check escape-room` and `ohmai layout fanout --staged` to verify every QFN/BGA pin escapes cleanly to
      planes/inner layers before placing secondary passives.
+     Then, **before any power copper or pours go near them**, run `ohmai layout escape-plan <REF>[,REF2] --json`
+     for every fine-pitch IC (0.4/0.5 mm QFN/QFP/DFN/SOIC) and list them in `hardware/layout.yaml`
+     `escape_plan.refs` so `ohmai check escape-plan` gates them. Unescaped pins come with a reason and the
+     blocking objects plus confirmed placement moves ("move C19 0.5 mm N frees 3 via slot(s), escapes pin(s)
+     7,8,9"): apply `in_band` ones with `--apply-unblock` (apply-changes + D-entry, no owner question), collect
+     `owner_question` ones for one batched ask, and report `pitch_clearance` pins (net-class clearance wider than
+     the pitch allows) as an owner rule decision; never self-grant a custom rule. When every pin escapes, run it
+     once more with `--write-reservations` so handroute and fanout keep those escapes free while power copper and
+     other nets are routed.
    - **Stage D — Remaining passives & test points**: Place remaining pull-ups, series resistors, ESD arrays, and test
      points using `ohmai layout fit <REF> --scan [--staged]`.
 3. **Autonomous passive package swaps & standard HF decouplers**:

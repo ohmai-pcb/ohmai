@@ -147,8 +147,9 @@ def _rule(rules: dict, net: str, other: str | None, ref: str | None = None) -> t
 
 
 def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, track_w: float, via_d: float,
-          via_h: float, planes=(), fresh_tracks=(), fresh_vias=()) -> list[Obstacle]:
-    """Every foreign obstacle for routing net_name at track_w, with the cells it blocks."""
+          via_h: float, planes=(), fresh_tracks=(), fresh_vias=(), reservations=()) -> list[Obstacle]:
+    """Every foreign obstacle for routing net_name at track_w, with the cells it blocks.
+    `reservations`: escape-plan sidecar entries (other nets' reserved stubs / via sites block like copper)."""
     from shapely.geometry import LineString, Polygon, box
 
     from . import steps as S
@@ -212,6 +213,29 @@ def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, tra
             _add(ob, li, rect_mask(g, v.x - r, v.y - r, v.x + r, v.y + r))
         vr = max(v.size / 2 + cl + via_d / 2, v.drill / 2 + via_h / 2 + hole_hole)
         _add(ob, VIA, rect_mask(g, v.x - vr, v.y - vr, v.x + vr, v.y + vr))
+
+    for r in reservations or ():
+        if S._same_net(r.get("net"), net_name):
+            continue
+        cl, why = _rule(rules, net_name, r.get("net"))
+        w = float(r.get("width", 0.15))
+        ob = new("reservation", net=r.get("net"), ref=r.get("ref"), pad=str(r.get("pin")), layer=r.get("layer"),
+                 clearance=cl, clearance_rule=why, geom={"stub": r.get("stub"), "via": r.get("via")})
+        pts = r.get("stub") or []
+        if r.get("layer") in layers:
+            li = layers.index(r["layer"])
+            for a, b2 in zip(pts, pts[1:], strict=False):
+                _add(ob, li, thick_seg_mask(g, a[0], a[1], b2[0], b2[1], w / 2 + cl + track_w / 2))
+        for a, b2 in zip(pts, pts[1:], strict=False):
+            _add(ob, VIA, shape_mask(g, LineString([tuple(a), tuple(b2)]).buffer(w / 2 + cl + via_d / 2)))
+        if r.get("via"):
+            vx, vy = float(r["via"][0]), float(r["via"][1])
+            size, drill = float(r.get("via_d", 0.45)), float(r.get("drill", 0.2))
+            rr = size / 2 + cl + track_w / 2
+            for li in layer_idxs:
+                _add(ob, li, rect_mask(g, vx - rr, vy - rr, vx + rr, vy + rr))
+            vr = max(size / 2 + cl + via_d / 2, drill / 2 + via_h / 2 + hole_hole)
+            _add(ob, VIA, rect_mask(g, vx - vr, vy - vr, vx + vr, vy + vr))
 
     for z in getattr(board, "zones", []) or []:
         cl, why = _rule(rules, net_name, z.net)

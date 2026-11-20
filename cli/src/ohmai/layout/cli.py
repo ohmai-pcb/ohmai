@@ -272,6 +272,73 @@ def cmd_handroute(a) -> int:
     return 1 if res.get("budget_exhausted") or res.get("proposal_rejected") else 0
 
 
+def cmd_escape_plan(a) -> int:
+    from ohmai.layout import escapeplan as E
+    from ohmai.layout import placement as L
+
+    p = _project()
+    cfg = _cfg(p, a)
+    if (a.board or getattr(a, "staged", None)) and (a.apply_unblock or a.write_reservations):
+        print("ohmai layout escape-plan: --apply-unblock / --write-reservations work on the project board only "
+              "(drop --board / --staged)", file=sys.stderr)
+        return 2
+    staged = _resolve_staged(p, cfg, getattr(a, "staged", None))
+    if a.board:
+        cfg["board"] = str(Path(a.board).resolve())
+    elif staged is not None:
+        cfg["board"] = str(staged)
+    refs = [r.strip() for r in (a.refs or "").split(",") if r.strip()] or list((cfg.get("escape_plan") or {}).get("refs") or [])
+    if not refs:
+        print("ohmai layout escape-plan: name the parts (REF[,REF2]) or set layout.yaml escape_plan.refs", file=sys.stderr)
+        return 2
+    if a.apply_unblock and a.unrouted:
+        print("ohmai layout escape-plan: --apply-unblock plans against the real copper (drop --unrouted)", file=sys.stderr)
+        return 2
+    results = []
+    try:
+        board = L.load(Path(cfg["board"]))
+        if a.unrouted:
+            board = E.without_routing(board, cfg)
+        for ref in refs:
+            res = E.plan(cfg, ref, board)
+            if not a.no_moves:
+                res["feedback"] = E.placement_feedback(cfg, board, res, include_ics=a.include_ics)
+            if a.apply_unblock and res["unescaped"]:
+                res["apply"] = E.apply_feedback(cfg, res, res.get("feedback") or [], dry_run=a.dry_run,
+                                                native=not a.no_native)
+                if res["apply"].get("applied"):
+                    board = L.load(Path(cfg["board"]))
+                    res["after_apply"] = E.plan(cfg, ref, board)
+            results.append(res)
+        if a.write_reservations:
+            final = [r.get("after_apply") or r for r in results]
+            path = E.write_reservations(cfg, final, Path(cfg["board"]))
+            for r in results:
+                r["reservations"] = str(path)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"ohmai layout escape-plan: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(results[0] if len(results) == 1 else results, indent=2))
+    else:
+        for res in results:
+            print(E.format_text(res, res.get("feedback")))
+            ap = res.get("apply")
+            if ap:
+                print(f"  apply: {ap['summary']}" if ap.get("applied") or (ap.get("dry_run") and ap.get("summary"))
+                      else f"  apply: not applied - {ap.get('reason')}")
+                for q in ap.get("owner_questions") or []:
+                    print(f"  owner question: {q}")
+            if res.get("after_apply"):
+                print("  after apply: " + E.format_text(res["after_apply"]).splitlines()[0])
+            if res.get("reservations"):
+                print(f"  reservations: {res['reservations']}")
+    if a.apply_unblock:
+        return 0 if all(not r["unescaped"] or (r.get("apply") or {}).get("applied")
+                        or (a.dry_run and (r.get("apply") or {}).get("summary")) for r in results) else 1
+    return 0
+
+
 def cmd_why_blocked(a) -> int:
     from ohmai.layout import blocked
 
@@ -466,6 +533,27 @@ def add_parser(sub) -> None:
                     help="with --apply-unblock: local clearance check only, no KiCad refill/DRC (not recommended)")
     wb.add_argument("--json", action="store_true")
     wb.set_defaults(fn=cmd_why_blocked)
+
+    ep = ls.add_parser("escape-plan", help="reserve a legal escape (stub or via site) for every signal pin of fine-pitch ICs",
+                       description="Joint escape planning for QFN/QFP/DFN/SOIC-class parts (docs/LAYOUT.md 'Escape "
+                                   "planning'). Read-only unless --write-reservations or --apply-unblock.")
+    ep.add_argument("refs", nargs="?", metavar="REF[,REF2]", help="parts to plan (default: layout.yaml escape_plan.refs)")
+    ep.add_argument("--board", help=".kicad_pcb to plan on (default: project board; read-only)")
+    ep.add_argument("--staged", nargs="?", const="auto", help="plan on the staged copy instead of the live board")
+    ep.add_argument("--unrouted", action="store_true",
+                    help="ignore existing signal tracks/vias (pour nets keep theirs): plan as if before routing")
+    ep.add_argument("--no-moves", action="store_true", help="skip placement feedback (part-move suggestions)")
+    ep.add_argument("--include-ics", action="store_true", help="also try moving non-passive parts")
+    ep.add_argument("--write-reservations", action="store_true",
+                    help="write the plan to the reservations sidecar (escape_plan.reservations) that handroute and "
+                         "fanout respect")
+    ep.add_argument("--apply-unblock", action="store_true",
+                    help="apply the best in-band placement move via apply-changes and append a D-entry")
+    ep.add_argument("--dry-run", action="store_true", help="with --apply-unblock: full validation, no board write")
+    ep.add_argument("--no-native", action="store_true",
+                    help="with --apply-unblock: local clearance check only, no KiCad refill/DRC (not recommended)")
+    ep.add_argument("--json", action="store_true")
+    ep.set_defaults(fn=cmd_escape_plan)
 
     ac = ls.add_parser("apply-changes", help="validate/apply a versioned layout transaction with native refill/DRC rollback")
     ac.add_argument("change_list")
