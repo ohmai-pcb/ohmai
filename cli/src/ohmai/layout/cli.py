@@ -398,7 +398,8 @@ def cmd_reroute_region(a) -> int:
         return 2
     try:
         rep = reroute.reroute_region(cfg, a.region, nets, margin=a.margin, rip_fanout=a.rip_fanout,
-                                     moves=not a.no_moves, rounds=a.rounds, time_budget=a.time_budget)
+                                     rip_fanout_power=a.rip_fanout_power, moves=not a.no_moves, rounds=a.rounds,
+                                     time_budget=a.time_budget)
         res = None
         if rep["status"] in ("connected", "improved"):
             res = reroute.commit(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
@@ -634,7 +635,11 @@ def add_parser(sub) -> None:
     rr.add_argument("--ripup", required=True, metavar="NET[,NET..]", help="nets whose copper in the region is replanned")
     rr.add_argument("--margin", type=float, help="mm around a REF region (default: layout.yaml reroute.margin, 2.0)")
     rr.add_argument("--rip-fanout", action="store_true",
-                    help="also rip pad-to-via fanout stubs of the region's parts (their nets join the replan)")
+                    help="also rip pad-to-via fanout stubs of the region's parts (non-power nets only by default; "
+                         "their nets join the replan)")
+    rr.add_argument("--rip-fanout-power", action="store_true",
+                    help="with --rip-fanout, also rip fanout of power nets (planes, pours, power classes, "
+                         "and layout.yaml reroute.power_nets)")
     rr.add_argument("--rounds", type=int, help="replan rounds, failed nets first (default: reroute.rounds, 3)")
     rr.add_argument("--no-moves", action="store_true", help="no in-band passive moves inside the transaction")
     rr.add_argument("--time-budget", type=float, metavar="S",

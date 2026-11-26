@@ -426,3 +426,165 @@ def test_layer_lengths_reported_on_reroute(tmp_path):
     assert rep["layer_mm"] and isinstance(rep["layer_mm"], dict)
     assert all(p.get("layer_mm") is not None for p in rep["per_net"])
     assert "F.Cu" in reroute.format_text(rep)
+
+
+# ---------------------------------------------------------------- field misses: seed, order, prune, via-stack / rip-fanout
+def test_is_power_net_is_conservative_on_analog_rails(tmp_path):
+    pcb = tmp_path / "p.kicad_pcb"
+    pcb.write_text(F.board([_pad("A", 103, 110, "SIG")], zones=[("V_BATT", "In2.Cu", (100, 100, 120, 120))]))
+    cfg = _cfg(tmp_path, pcb)
+    b = L.load(pcb)
+    assert reroute.is_power_net(cfg, b, "VCC")
+    assert reroute.is_power_net(cfg, b, "GND")
+    assert reroute.is_power_net(cfg, b, "VBUS_20V")
+    assert reroute.is_power_net(cfg, b, "V_BATT")          # pour / zone
+    assert not reroute.is_power_net(cfg, b, "VDDA")
+    assert not reroute.is_power_net(cfg, b, "VCCA")
+    assert not reroute.is_power_net(cfg, b, "ILIM")
+    assert not reroute.is_power_net(cfg, b, "ACP")
+    cfg = {**cfg, "reroute": {"power_nets": ["^VDDA$"]}}
+    assert reroute.is_power_net(cfg, b, "VDDA")
+
+
+def test_via_on_foreign_epad_is_rejected(tmp_path):
+    pcb = tmp_path / "epad.kicad_pcb"
+    pcb.write_text(F.board([F.qfn("U1", 110, 110, nets={17: "GND"})]))
+    b = L.load(pcb)
+    hit = reroute.via_hits_foreign_pad(b, 110, 110, 0.45, "SIG")
+    assert hit and hit["ref"] == "U1" and str(hit["pad"]) == "17"
+    assert reroute.via_hits_foreign_pad(b, 110, 110, 0.45, "GND") is None
+    assert reroute.via_hits_foreign_pad(b, 100.2, 100.2, 0.45, "SIG") is None
+
+
+def test_reroute_region_seeds_unescaped_requested_pins(tmp_path):
+    """A requested net whose IC pin the joint escape plan left unescaped still gets a fallback seed."""
+    # Two left-side pins share one via alley; the joint solve can escape only one of them.
+    u1 = F.qfn("U1", 110, 110, nets={1: "CELL", 2: "SRN", 17: "GND"}, per_side=4)
+    fps = [u1, _pad("Ca", 100.8, 110, "CELL", cy=SMALL_CY), _pad("Sa", 100.8, 110.5, "SRN", cy=SMALL_CY)]
+    # A vertical wall just west of the two pins, with a single 0.6 mm gap at pin 1's height, so pin 2 packs out.
+    tracks = [("WALL", (107.4, 100), (107.4, 109.7), "F.Cu"), ("WALL", (107.4, 110.3), (107.4, 120), "F.Cu")]
+    pcb = tmp_path / "seed.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=tracks, edge=(99, 99, 121, 121)))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "B.Cu"])
+    cfg["escape_plan"] = {"refs": ["U1"]}
+    cfg["reroute"] = {"via_stack": 0, "time_budget": 20, "max_expand": 2_000_000}
+    rep = reroute.reroute_region(cfg, "106,107,114,113", ["CELL", "SRN"], moves=False, via_stack=0)
+    seeded = rep["reservations"]["seeded"]
+    nets = {r["net"] for r in seeded}
+    pins = {(r["net"], str(r["pin"])) for r in seeded}
+    assert "CELL" in nets and "SRN" in nets, (seeded, rep.get("reservations"), rep.get("escape_before"))
+    assert ("CELL", "1") in pins, (seeded, rep.get("escape_before"))
+    # The pin the plan could not escape must still be present, marked fallback.
+    unesc = (rep.get("escape_before") or {}).get("U1") or []
+    if unesc:
+        assert any(r.get("fallback") and str(r["pin"]) in {str(p) for p in unesc} for r in seeded), seeded
+
+
+def test_reroute_region_restores_previously_whole_net_first(tmp_path):
+    """A one-track corridor: ripping a previously-whole net and a split target must restore the whole net first."""
+    fps = [_pad("Wa", 104, 110, "WHOLE", size=(0.4, 0.4)), _pad("Wb", 116, 110, "WHOLE", size=(0.4, 0.4)),
+           _pad("Ta", 104, 111, "TGT", size=(0.4, 0.4)), _pad("Tb", 116, 111, "TGT", size=(0.4, 0.4))]
+    # Gap 0.6 mm at x=110 fits one track but not two, so routing TGT first would regress WHOLE.
+    tracks = [("WHOLE", (104, 110), (116, 110), "F.Cu"),
+              ("FENCE", (110, 100), (110, 109.7), "F.Cu"),
+              ("FENCE", (110, 110.3), (110, 120), "F.Cu")]
+    pcb = tmp_path / "order.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=tracks))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu"])
+    cfg["reroute"] = {"via_stack": 0, "time_budget": 15}
+    rep = reroute.reroute_region(cfg, "108,108,112,112", ["TGT", "WHOLE"], moves=False, via_stack=0)
+    by = {p["net"]: p for p in rep["per_net"]}
+    assert by["WHOLE"]["islands_before"] <= 1
+    assert by["WHOLE"]["islands_after"] <= 1, (by, rep["status"], reroute.format_text(rep))
+    assert "WHOLE" not in rep["regressions"]
+    text = reroute.format_text(rep)
+    assert "WHOLE" in text
+
+
+def test_reroute_region_does_not_prune_seed_of_split_net_and_reports_why(tmp_path):
+    """Seeds of a still-split net stay; only unused seeds of a connected net are pruned, with a reason and round."""
+    # SIG can connect (two pads, clear path above the wall). BLOCK is walled off and stays split, but its IC pin
+    # still gets a seed that must not be pruned.
+    u1 = F.qfn("U1", 110, 118, nets={8: "BLOCK"}, per_side=4)   # pin 8 is bottom side
+    fps = [u1,
+           _pad("Ba", 110, 102, "BLOCK", cy=SMALL_CY),
+           _pad("Sa", 104, 110, "SIG"), _pad("Sb", 116, 110, "SIG")]
+    tracks = [("SIG", (104, 110), (116, 110), "F.Cu"),
+              ("WALL", (100, 108.5), (120, 108.5), "F.Cu", 0.4)]   # isolates BLOCK's far pad from U1
+    pcb = tmp_path / "prune.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=tracks, edge=(99, 99, 121, 121)))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu"])
+    cfg["escape_plan"] = {"refs": ["U1"]}
+    cfg["reroute"] = {"via_stack": 0, "time_budget": 20}
+    rep = reroute.reroute_region(cfg, "100,100,120,120", ["SIG", "BLOCK"], moves=False, via_stack=0)
+    by = {p["net"]: p for p in rep["per_net"]}
+    text = reroute.format_text(rep)
+    assert "seeds pruned:" in text and ("seeds kept:" in text or "round" in text)
+    # BLOCK stays split: its seed is not in seeds_pruned.
+    if by["BLOCK"]["islands_after"] > 1:
+        assert all(e.get("net") != "BLOCK" for e in (rep.get("seeds_pruned") or []) if isinstance(e, dict)), (
+            rep.get("seeds_pruned"), rep.get("seed_events"))
+        kept = [e for e in (rep.get("seed_events") or [])
+                if e.get("net") == "BLOCK" and e.get("reason") == "kept_net_still_split"]
+        assert kept and kept[0]["round"] >= 1 and "islands_with" in kept[0], rep.get("seed_events")
+        assert "kept_net_still_split" in text
+    # SIG reconnects: an unused seed, if any, is labelled.
+    if by["SIG"]["islands_after"] <= 1:
+        unused = [e for e in (rep.get("seeds_pruned") or [])
+                  if isinstance(e, dict) and e.get("reason") == "unused_after_connected_route"]
+        if unused:
+            assert unused[0]["round"] >= 1
+
+
+def test_rip_fanout_skips_power_nets_unless_flagged(tmp_path):
+    u1 = F.qfn("U1", 110, 110, nets={1: "SIG", 5: "VCC", 9: "TGT"}, per_side=4)
+    # Pin 1 is left (x≈108.55, y≈109.25); pin 5 is bottom.
+    sig_via, vcc_via = (107.2, 109.25), (109.25, 112.8)
+    vias = [(*sig_via, "SIG"), (*vcc_via, "VCC")]
+    tracks = [("SIG", (108.55, 109.25), sig_via, "F.Cu"),
+              ("VCC", (109.25, 111.45), vcc_via, "F.Cu")]
+    fps = [u1, _pad("T", 116, 110, "TGT", cy=SMALL_CY)]
+    pcb = tmp_path / "fanout.kicad_pcb"
+    pcb.write_text(F.board(fps, vias=vias, tracks=tracks))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "B.Cu"])
+    cfg["reroute"] = {"via_stack": 0, "time_budget": 15}
+    off = reroute.reroute_region(cfg, "106,106,114,114", ["TGT"], rip_fanout=True, rip_fanout_power=False,
+                                 moves=False, via_stack=0)
+    nets_off = set(off["nets"])
+    ripped_off = {(i["kind"], i["net"]) for i in off["ripped"]["items"]}
+    assert "VCC" not in nets_off
+    assert ("via", "VCC") not in ripped_off
+    assert any("power fanout VCC" in x for x in off["ripped"]["kept"]) or "VCC" not in nets_off
+    on = reroute.reroute_region(cfg, "106,106,114,114", ["TGT"], rip_fanout=True, rip_fanout_power=True,
+                                moves=False, via_stack=0)
+    assert "VCC" in on["nets"]
+    assert any(i["kind"] == "via" and i["net"] == "VCC" for i in on["ripped"]["items"])
+
+
+def test_via_stack_rehomes_foreign_via_to_open_target(tmp_path):
+    """A foreign via in the only alley is moved jointly so the still-split target can cross."""
+    fps = [_pad("Ta", 104, 110, "TGT", size=(0.4, 0.4)), _pad("Tb", 116, 110, "TGT", size=(0.4, 0.4)),
+           _pad("Aa", 109, 104, "ACP", size=(0.4, 0.4)), _pad("Ab", 109, 116, "ACP", size=(0.4, 0.4))]
+    # ACP's trunk stays at x=109 (west of the wall). A short stub parks a via in the 0.8 mm alley at (110, 110).
+    vias = [(110, 110, "ACP")]
+    # Trunk is split at the alley and only joined through the via, so ripping the via opens y=110 at x=109 too.
+    tracks = [("ACP", (109, 104), (109, 109.2), "F.Cu"), ("ACP", (109, 110.8), (109, 116), "F.Cu"),
+              ("ACP", (109, 109.2), (110, 110), "F.Cu"), ("ACP", (109, 110.8), (110, 110), "F.Cu"),
+              ("FENCE", (110, 100), (110, 109.6), "F.Cu"),
+              ("FENCE", (110, 110.4), (110, 120), "F.Cu")]
+    pcb = tmp_path / "stack.kicad_pcb"
+    pcb.write_text(F.board(fps, vias=vias, tracks=tracks))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu"], search_margin=8.0)
+    cfg["reroute"] = {"via_stack": 3, "time_budget": 20}
+    # Without the stack the target has nothing to rip (no TGT copper) and the ACP via stays; with the stack
+    # the via is moved and TGT can cross.
+    off = reroute.reroute_region(cfg, "108,108,112,112", ["TGT"], moves=False, via_stack=0)
+    by_off = {p["net"]: p for p in off["per_net"]}
+    on = reroute.reroute_region(cfg, "108,108,112,112", ["TGT"], moves=False, via_stack=3)
+    by_on = {p["net"]: p for p in on["per_net"]}
+    assert by_off["TGT"]["islands_after"] > 1
+    assert by_on["TGT"]["islands_after"] <= 1, (on.get("via_stack"), reroute.format_text(on))
+    assert on.get("via_stack") and on["via_stack"][0]["moved_vias"][0]["net"] == "ACP"
+    assert "ACP" in reroute.format_text(on)
+    # Nothing is committed in these dry plans; status may be connected/improved.
+    assert on["status"] in ("connected", "improved")

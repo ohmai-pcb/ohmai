@@ -59,7 +59,11 @@ DEFAULTS: dict = {
     "reroute": {"margin": 2.0, "rounds": 3, "fanout_stub": 1.5,
                 "time_budget": 60.0,           # s wall clock for the whole replan (status: timeout, board untouched)
                 "max_expand": 20000000,        # total A* expansions across the replan
-                "search_expand": 400000},      # A* expansions per single search
+                "search_expand": 400000,       # A* expansions per single search
+                # --rip-fanout skips these by default (--rip-fanout-power includes them).
+                "power_classes": ["POWER", "PWR", "BATT", "HV", "GND"],
+                "power_nets": [],              # extra regexes treated as power
+                "via_stack": 3},               # max foreign vias moved jointly to free a still-split net (0 = off)
     # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every
     # move becomes an owner question. In-band moves are applied with native DRC and logged as D-entries.
     "autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "require_decision_log": True,
@@ -169,6 +173,12 @@ def _check_budgets(cfg: dict) -> None:
         v = d.get(key)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
             raise ConfigError(f"layout.{where}.{key}: expected a positive number, got {v!r}")
+    vs = rr.get("via_stack", 3)
+    if isinstance(vs, bool) or not isinstance(vs, (int, float)) or vs < 0 or vs > 6:
+        raise ConfigError(f"layout.reroute.via_stack: expected 0..6, got {vs!r}")
+    for key in ("power_classes", "power_nets"):
+        if not isinstance(rr.get(key, []), list) or not all(isinstance(x, str) for x in rr.get(key, [])):
+            raise ConfigError(f"layout.reroute.{key}: expected a list of strings")
 
 
 def _check_layer_rules(hr: dict) -> None:

@@ -38,7 +38,7 @@ Historical internal project names are anonymized aliases, not public repositorie
 - `ohmai check escape-plan` (phase 8, after escape-room): fails on any unescaped pin of
   `layout.yaml escape_plan.refs`; skipped when the list is empty.
 - `ohmai.layout.blocked.apply_unblock` takes a goal text and D-entry builder so other tools reuse it.
-- `ohmai layout reroute-region --region REF|x0,y0,x1,y1 --ripup NET[,..] [--rip-fanout] [--dry-run]`:
+- `ohmai layout reroute-region --region REF|x0,y0,x1,y1 --ripup NET[,..] [--rip-fanout] [--rip-fanout-power] [--dry-run]`:
   regional rip-up. It rips the listed nets' copper in the region and replans them together, seeded with the
   escape plan's staggered via sites, using handroute A* with failed nets first. In-band passive moves can
   join the plan with D-entries; out-of-band moves become owner questions. The plan is committed as ONE
@@ -79,6 +79,14 @@ Historical internal project names are anonymized aliases, not public repositorie
   tracks; a both-in-footprint DRU rule (`A.memberOfFootprint('U1') && B.memberOfFootprint('U1')`) is not
   applied to foreign copper; when `autonomous_moves` is off the report says so and still lists part moves
   as owner questions.
+- `reroute-region` field misses: every ripped net is seeded even when its pin is still unescaped
+  (fallback site or toe stub; via sites on a foreign pad or exposed pad are refused);
+  previously-whole nets are restored first and a plan that regresses one is never preferred;
+  a seed of a still-split net is not pruned, and each prune / keep is reported with reason, round
+  and blocking ids; the replan can jointly move a small set of foreign vias (via-stack) to open a
+  still-split net; `--rip-fanout` skips power nets (planes, pours, power classes, name heuristics;
+  `--rip-fanout-power` includes them). Analog rails such as VDDA are not treated as power unless
+  listed.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

@@ -259,7 +259,58 @@ def _in_box(b, x, y) -> bool:
     return b[0] <= x <= b[2] and b[1] <= y <= b[3]
 
 
-def rip_set(board, index, nets: list[str], box, *, rip_fanout: bool, stub_max: float, region_refs: list[str]):
+def is_power_net(cfg: dict, board, net: str | None) -> bool:
+    """Plane / pour / named power class or regex: --rip-fanout leaves these alone unless --rip-fanout-power.
+
+    Name heuristics are conservative so analog rails like VDDA / VCCA are not treated as power unless they
+    are also a pour, a plane, or listed in reroute.power_nets / power_classes.
+    """
+    if not net:
+        return False
+    from . import escapeplan as E
+    from . import grid as grid_mod
+
+    rcfg = cfg.get("reroute") or {}
+    if any(re.search(p, net) for p in rcfg.get("power_nets") or []):
+        return True
+    planes = cfg.get("planes") or {}
+    if net in planes:
+        return True
+    ep = {**E.DEFAULTS, **(cfg.get("escape_plan") or {})}
+    if any(r.search(net) for r in E._pour_nets(board, cfg, ep)):
+        return True
+    rules = cfg.get("rules_resolved") or {}
+    cname = grid_mod.netclass(rules.get("patterns") or [], net) if rules.get("patterns") else "Default"
+    classes = {c.upper() for c in (rcfg.get("power_classes") or ["POWER", "PWR", "BATT", "HV", "GND"])}
+    if (cname or "").upper() in classes:
+        return True
+    return bool(re.match(
+        r"^(GND([_/].*)?|AGND|PGND|DGND|VSS|VCC|VDD|VEE|VBUS([_/].*)?|VIN([_/].*)?|VSYS([_/].*)?"
+        r"|VBATT|V_BATT|V[0-9].*|[+]?[0-9]+V.*)$", net, re.I))
+
+
+def via_hits_foreign_pad(board, x: float, y: float, size: float, net: str | None):
+    """The foreign pad (including an exposed pad) whose copper the via disk overlaps, or None."""
+    from . import steps as S
+
+    r = size / 2
+    for p in board.pads():
+        if S._same_net(p.net, net):
+            continue
+        if p.box[0] - r <= x <= p.box[2] + r and p.box[1] - r <= y <= p.box[3] + r:
+            return {"ref": p.ref, "pad": p.num, "net": p.net, "at": [round(p.x, 4), round(p.y, 4)]}
+    return None
+
+
+def _seed_via_on_pad(board, row: dict):
+    if not row.get("via"):
+        return None
+    return via_hits_foreign_pad(board, float(row["via"][0]), float(row["via"][1]),
+                                float(row.get("via_d") or row.get("size") or 0.45), row.get("net"))
+
+
+def rip_set(board, index, nets: list[str], box, *, rip_fanout: bool, stub_max: float, region_refs: list[str],
+            skip_net=None):
     from shapely.geometry import LineString
     from shapely.geometry import box as sbox
 
@@ -284,7 +335,7 @@ def rip_set(board, index, nets: list[str], box, *, rip_fanout: bool, stub_max: f
     if rip_fanout:
         for ref in region_refs:
             for p in board.footprints[ref].pads:
-                if not p.net:
+                if not p.net or (skip_net and skip_net(p.net)):
                     continue
                 pb = L.grow(p.box, 0.01)
                 for s in board.segments:
@@ -330,7 +381,8 @@ def _fresh(rows) -> tuple[list[dict], list[dict]]:
 
 
 def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | None = None, rip_fanout: bool = False,
-                   moves: bool = True, rounds: int | None = None, time_budget: float | None = None) -> dict:
+                   rip_fanout_power: bool = False, moves: bool = True, rounds: int | None = None,
+                   via_stack: int | None = None, time_budget: float | None = None) -> dict:
     """Plan a regional rip-up (nothing is written; see `commit`) inside a wall-clock + A* expansion budget
     (`reroute.time_budget` s, `reroute.max_expand` total, `reroute.search_expand` per search). A spent budget
     gives status `timeout`; nets that stay split without hitting it give `no_path`. Neither is ever committed."""
@@ -338,7 +390,8 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
     seconds = float(time_budget if time_budget is not None else rcfg.get("time_budget", 60.0))
     with R.budget_scope(seconds, int(rcfg.get("max_expand", 20_000_000)),
                         int(rcfg.get("search_expand", 400_000))) as bud:
-        rep = _reroute_region(cfg, region, nets, margin=margin, rip_fanout=rip_fanout, moves=moves, rounds=rounds)
+        rep = _reroute_region(cfg, region, nets, margin=margin, rip_fanout=rip_fanout,
+                              rip_fanout_power=rip_fanout_power, moves=moves, rounds=rounds, via_stack=via_stack)
         rep["budget"] = R.budget_report(bud)
     split = [p["net"] for p in rep["per_net"] if p["islands_after"] > 1]
     if bud.reason and (split or rep["status"] in ("unchanged", "regression")):
@@ -352,8 +405,200 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
     return rep
 
 
+
+def _score(before: dict, added: dict, seq: list[str]) -> tuple:
+    """Prefer plans that do not regress a previously-whole net, then fewer islands, then less copper."""
+    whole_reg = sum(1 for n in seq if before.get(n, 1) <= 1 and added[n]["islands_after"] > 1)
+    any_reg = sum(1 for n in seq if added[n]["islands_after"] > before.get(n, 1))
+    islands = sum(added[n]["islands_after"] for n in seq)
+    tracks = sum(len(added[n]["tracks"]) for n in seq)
+    return (whole_reg, any_reg, islands, tracks)
+
+
+def _assign_seed(planner, row: dict, nets: list[str], seeds: dict, other_res: list, board, notes: list) -> None:
+    """Seed every requested net's pin; skip via sites that land on a foreign pad."""
+    from . import escapeplan as E
+
+    ref = planner.ref
+    net = row.get("net")
+    tagged = {**row, "ref": ref}
+    if net not in nets:
+        if row.get("kind") in ("via", "stub"):
+            hit = _seed_via_on_pad(board, tagged)
+            if hit:
+                notes.append({"ref": ref, "pin": row.get("pin"), "net": net, "reason": "via_on_foreign_pad", **hit})
+            else:
+                other_res.append(tagged)
+        return
+    if row.get("kind") in ("via", "stub"):
+        hit = _seed_via_on_pad(board, tagged)
+        if not hit:
+            if "width" not in tagged and tagged.get("w") is not None:
+                tagged["width"] = tagged["w"]
+            seeds.setdefault(net, []).append(tagged)
+            return
+        notes.append({"ref": ref, "pin": row.get("pin"), "net": net, "reason": "via_on_foreign_pad",
+                      "fallback": True, **hit})
+    elif row.get("kind") != "unescaped":
+        return
+    # Unescaped, or the assigned via sat on a foreign pad: cheapest leftover site, else a short toe stub.
+    pin = next((p for p in planner.pins if str(p.num) == str(row.get("pin"))), None)
+    if pin is None:
+        notes.append({"ref": ref, "pin": row.get("pin"), "net": net, "reason": "no_pin"})
+        return
+    try:
+        cands, _ = planner.candidates(pin)
+    except Exception:
+        cands = []
+    for c in cands:
+        c = {**c, "ref": ref, "fallback": True, "pin": row.get("pin"), "net": net,
+             "width": c.get("width") or c.get("w") or 0.15}
+        if _seed_via_on_pad(board, c):
+            continue
+        seeds.setdefault(net, []).append(c)
+        notes.append({"ref": ref, "pin": row.get("pin"), "net": net, "reason": "fallback_candidate",
+                      "kind": c.get("kind")})
+        return
+    u, toe = E._pin_geometry(planner.fp, pin)
+    layer = next(iter(sorted(L._cu(pin.layers) or {planner.fp.layer})))
+    end = (round(toe[0] + u[0] * 0.8, 4), round(toe[1] + u[1] * 0.8, 4))
+    seeds.setdefault(net, []).append({
+        "kind": "stub", "pin": row.get("pin"), "net": net, "ref": ref, "fallback": True,
+        "stub": [[round(toe[0], 4), round(toe[1], 4)], list(end)],
+        "layer": layer, "width": 0.15, "via": None,
+    })
+    notes.append({"ref": ref, "pin": row.get("pin"), "net": net, "reason": "fallback_toe_stub", "kind": "stub"})
+
+
+def _via_xy_size(v):
+    if isinstance(v, dict):
+        return float(v["x"]), float(v["y"]), float(v.get("size") or v.get("d") or 0.45)
+    return float(v.x), float(v.y), float(getattr(v, "size", None) or getattr(v, "d", 0.45))
+
+
+def _drop_vias_on_pads(board, net, vias):
+    keep, dropped = [], []
+    for v in vias:
+        x, y, size = _via_xy_size(v)
+        hit = via_hits_foreign_pad(board, x, y, size, net)
+        if hit:
+            dropped.append(hit)
+        else:
+            keep.append(v)
+    return keep, dropped
+
+
+
+def _via_region_tracks(board, via, box) -> list:
+    """Same-net tracks that touch this via and meet the region (not only short stubs)."""
+    from shapely.geometry import LineString
+    from shapely.geometry import box as sbox
+
+    bb = sbox(*box)
+    r = via.d / 2 + 1e-3
+    out = []
+    for s in board.segments:
+        if s.net != via.net:
+            continue
+        if math.dist((s.x0, s.y0), (via.x, via.y)) > r and math.dist((s.x1, s.y1), (via.x, via.y)) > r:
+            continue
+        if LineString([(s.x0, s.y0), (s.x1, s.y1)]).intersects(bb):
+            out.append(s)
+    return out
+
+def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, stack_n, power_of):
+    """Jointly rip a small nearby set of foreign vias, rehome them with still-split targets.
+
+    A candidate is kept only when a still-split requested net improves and no previously-whole net regresses.
+    Via sites on a foreign pad / EPAD are refused.
+    """
+    from itertools import combinations
+
+    split = [n for n in nets if added[n]["islands_after"] > 1]
+    if not split:
+        return b, added, [], objs
+    foreign = [v for v in ripped.vias
+               if v.net not in nets and not power_of(v.net)
+               and box[0] <= v.x <= box[2] and box[1] <= v.y <= box[3]]
+    if not foreign:
+        return b, added, [], objs
+    anchors = []
+    for n in split:
+        for t in added[n]["tracks"]:
+            anchors.append(((t["x0"] + t["x1"]) / 2, (t["y0"] + t["y1"]) / 2))
+        for vv in added[n]["vias"]:
+            anchors.append((vv["x"], vv["y"]))
+    if not anchors:
+        anchors = [((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)]
+
+    def dist(v):
+        return min((v.x - ax) ** 2 + (v.y - ay) ** 2 for ax, ay in anchors)
+
+    nearby = sorted(foreign, key=dist)[:8]
+    log = []
+    best_b, best_added, best_objs, best_score = b, added, objs, _score(before, added, nets)
+    for k in range(1, min(int(stack_n), len(nearby)) + 1):
+        if R.out_of_budget():
+            break
+        for combo in combinations(nearby, k):
+            if R.out_of_budget():
+                break
+            combo_nets = list(dict.fromkeys(v.net for v in combo if v.net))
+            if not combo_nets:
+                continue
+            stubs = [s for v in combo for s in _via_region_tracks(ripped, v, box)]
+            drop = list(combo) + stubs
+            base = R.edited(ripped, drop=drop)
+            whole = [n for n in nets if before[n] <= 1]
+            targets = [n for n in nets if before[n] > 1]
+            foreign_n = [n for n in combo_nets if n not in nets]
+            # Try restoring foreign via nets first, then the opposite (target claims the alley, vias rehome around).
+            sequences = [whole + foreign_n + targets, whole + targets + foreign_n]
+            for seq in sequences:
+                if R.out_of_budget():
+                    break
+                trial_added: dict = {}
+                ok = True
+                tb = base
+                for n in seq:
+                    if R.out_of_budget():
+                        ok = False
+                        break
+                    # Always search the full net: a window clipped to the region would miss pads just outside it.
+                    resn = R.connect(cfg, tb, n, window=scope(n) if n in nets else None, max_paths=8)
+                    tracks, vias = list(resn["tracks"]), list(resn["vias"])
+                    vias, dropped = _drop_vias_on_pads(ripped, n, vias)
+                    if dropped:
+                        ok = False
+                        break
+                    tb = R.edited(tb, add_tracks=tracks, add_vias=vias)
+                    after = R.islands_in(cfg, tb, n, scope(n) if n in nets else None)
+                    trial_added[n] = {"tracks": tracks, "vias": vias, "islands_after": after, "seeded": False}
+                if not ok or R.out_of_budget():
+                    continue
+                if any(trial_added[n]["islands_after"] > 1
+                       for n in seq if before.get(n, 1) <= 1 or n in combo_nets):
+                    continue
+                if not any(trial_added[n]["islands_after"] < added[n]["islands_after"] for n in split):
+                    continue
+                req_score = _score(before, trial_added, nets)
+                if req_score >= best_score:
+                    continue
+                merged = {n: trial_added[n] for n in nets}
+                for n in combo_nets:
+                    if n not in merged:
+                        merged[n] = trial_added[n]
+                best_b, best_added, best_objs, best_score = tb, merged, list(objs) + drop, req_score
+                log.append({"moved_vias": [{"net": v.net, "at": [round(v.x, 4), round(v.y, 4)]} for v in combo],
+                            "islands_after": {n: trial_added[n]["islands_after"] for n in nets},
+                            "kept": True})
+                break  # this combo already improved the score; next combo
+    return best_b, best_added, log, best_objs
+
+
 def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | None = None, rip_fanout: bool = False,
-                    moves: bool = True, rounds: int | None = None) -> dict:
+                    rip_fanout_power: bool = False, moves: bool = True, rounds: int | None = None,
+                    via_stack: int | None = None) -> dict:
     from . import blocked as B
     from . import escapeplan as E
 
@@ -375,8 +620,19 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     unknown = [n for n in nets if not any(p.net == n for p in board.pads())]
     if unknown:
         raise ValueError(f"--ripup: no pad on net(s) {', '.join(unknown)}")
+    skip_power = (lambda n: is_power_net(cfg, board, n)) if (rip_fanout and not rip_fanout_power) else None
     objs, nets, skipped = rip_set(board, index, nets, box, rip_fanout=rip_fanout, stub_max=stub_max,
-                                  region_refs=region_refs)
+                                  region_refs=region_refs, skip_net=skip_power)
+    if skip_power and rip_fanout:
+        skipped = list(skipped) + [f"power fanout {p.net}" for ref in region_refs
+                                   for p in board.footprints[ref].pads if p.net and skip_power(p.net)]
+        # de-dup the note (one per net)
+        seen, slim = set(), []
+        for x in skipped:
+            if x not in seen:
+                seen.add(x)
+                slim.append(x)
+        skipped = slim
     rep["nets"] = nets
     rep["ripped"] = {"tracks": sum(1 for o in objs if hasattr(o, "x0")),
                      "vias": sum(1 for o in objs if not hasattr(o, "x0")),
@@ -392,6 +648,8 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     after_rip = {n: R.islands_in(cfg, ripped, n, scope(n)) for n in nets}
 
     # Escape-plan reservations for the region's fine-pitch parts, planned on the ripped board.
+    # Every requested net with a pin on those parts is seeded, even if the joint solve left the pin
+    # unescaped (cheapest leftover site, else a short toe stub). Via sites on a foreign pad/EPAD are refused.
     band = B.band_of(cfg)
     ep_refs = set((cfg.get("escape_plan") or {}).get("refs") or [])
     ics = [r for r in region_refs if r in ep_refs
@@ -399,39 +657,49 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     seeds: dict[str, list[dict]] = {}
     other_res: list[dict] = []
     plans = {}
+    seed_notes: list[dict] = []
     for ref in ics:
         try:
-            res = E.Plan(cfg, ripped, ref).solve()
+            planner = E.Plan(cfg, ripped, ref)
+            res = planner.solve()
         except ValueError:
             continue
         plans[ref] = res
         for row in res["pins"]:
-            if row["kind"] not in ("via", "stub"):
-                continue
-            row = {**row, "ref": ref}
-            (seeds.setdefault(row["net"], []) if row["net"] in nets else other_res).append(row)
+            _assign_seed(planner, row, nets, seeds, other_res, ripped, seed_notes)
     sidecar = [r for r in E.active_reservations(cfg, ripped) if r.get("net") not in nets
                and not any(o["ref"] == r.get("ref") and str(o["pin"]) == str(r.get("pin")) for o in other_res)]
     blockers_t, blockers_v = _fresh(other_res + sidecar)
-    rep["reservations"] = {"parts": ics, "seeded": [{"net": n, "ref": r["ref"], "pin": r["pin"], "kind": r["kind"]}
+    rep["reservations"] = {"parts": ics, "seeded": [{"net": n, "ref": r["ref"], "pin": r["pin"], "kind": r["kind"],
+                                                     **({"fallback": True} if r.get("fallback") else {})}
                                                     for n, rows in seeds.items() for r in rows],
-                           "held_for_other_nets": len(other_res) + len(sidecar)}
+                           "held_for_other_nets": len(other_res) + len(sidecar),
+                           "seed_notes": seed_notes}
 
     def width_key(n):
         from . import steps as S
 
         return (float(S._class_for_net(cfg.get("rules_resolved") or {}, n).get("width", 0.15)), n)
 
-    order = sorted(nets, key=width_key)
+    # Previously-whole nets (1 island before the rip) are restored first, before split targets.
+    def net_order_key(n):
+        return (0 if before[n] <= 1 else 1, width_key(n))
+
+    order = sorted(nets, key=net_order_key)
     best = None
     failed_first: list[str] = []
+    rcfg_local = cfg.get("reroute") or {}
+    stack_n = int(rcfg_local.get("via_stack", 3) if via_stack is None else via_stack)
     for rnd in range(max(1, rounds)):
         if rnd and R.out_of_budget():
             break
-        seq = failed_first + [n for n in order if n not in failed_first]
+        whole_fail = [n for n in failed_first if before[n] <= 1]
+        other_fail = [n for n in failed_first if n not in whole_fail]
+        seq = whole_fail + other_fail + [n for n in order if n not in failed_first]
         b = ripped
         added: dict[str, dict] = {}
-        pruned: list[str] = []
+        pruned: list[dict] = []
+        seed_events: list[dict] = []
         for i, net in enumerate(seq):
             pending = [r for n in seq[i + 1:] for r in seeds.get(n, [])]
             pt, pv = _fresh(pending)
@@ -450,7 +718,7 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
                     break
             tracks, vias = list(res["tracks"]), list(res["vias"])
             if res["seeded"]:
-                # Keep only the seed pieces the route uses.
+                # Keep only unused seeds of a *connected* net. Never prune a seed while the net is still split.
                 keep_t, keep_v = list(st), list(sv)
                 b_full = R.edited(b, add_tracks=keep_t + tracks, add_vias=keep_v + vias)
                 n_full = R.islands_in(cfg, b_full, net, scope(net))
@@ -458,25 +726,50 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
                     rt, rv = _seed_copper(row)
                     trial_t = [t for t in keep_t if t not in rt]
                     trial_v = [v for v in keep_v if v not in rv]
-                    if R.islands_in(cfg, R.edited(b, add_tracks=trial_t + tracks, add_vias=trial_v + vias), net,
-                                    scope(net)) <= n_full:
+                    n_without = R.islands_in(cfg, R.edited(b, add_tracks=trial_t + tracks, add_vias=trial_v + vias),
+                                             net, scope(net))
+                    info = {"ref": row["ref"], "pin": row["pin"], "net": net, "round": rnd + 1,
+                            "islands_with": n_full, "islands_without": n_without,
+                            "kind": row.get("kind"), "fallback": bool(row.get("fallback"))}
+                    if row.get("blocking"):
+                        info["blocking"] = row["blocking"]
+                    if n_full > 1:
+                        info["reason"] = "kept_net_still_split"
+                    elif n_without <= n_full:
+                        info["reason"] = "unused_after_connected_route"
                         keep_t, keep_v = trial_t, trial_v
-                        pruned.append(f"{row['ref']}.{row['pin']}")
+                        pruned.append(info)
+                    else:
+                        info["reason"] = "kept_needed_for_connection"
+                    seed_events.append(info)
                 tracks, vias = keep_t + tracks, keep_v + vias
+            # Drop any new via that landed on a foreign pad / EPAD.
+            vias, dropped_pad = _drop_vias_on_pads(board, net, vias)
+            if dropped_pad:
+                seed_notes.extend({"net": net, "reason": "via_on_foreign_pad", **d} for d in dropped_pad)
             b = R.edited(b, add_tracks=tracks, add_vias=vias)
             added[net] = {"tracks": tracks, "vias": vias, "islands_after": R.islands_in(cfg, b, net, scope(net)),
-                          "seeded": res["seeded"]}
+                          "seeded": res["seeded"] or bool(seeds.get(net))}
         split = [n for n in seq if added[n]["islands_after"] > 1]
-        score = (sum(added[n]["islands_after"] for n in seq), sum(len(a["tracks"]) for a in added.values()))
+        score = _score(before, added, seq)
         if best is None or score < best["score"]:
-            best = {"score": score, "board": b, "added": added, "pruned": pruned, "round": rnd + 1, "split": split}
+            best = {"score": score, "board": b, "added": added, "pruned": pruned, "seed_events": seed_events, "round": rnd + 1, "split": split}
         if not split:
             break
-        failed_first = split
+        # Failed previously-whole nets stay at the front of the next round.
+        failed_first = [n for n in split if before[n] <= 1] + [n for n in split if before[n] > 1]
     b, added = best["board"], best["added"]
+    stack_log: list[dict] = []
+    if stack_n and any(added[n]["islands_after"] > 1 for n in nets) and not R.out_of_budget():
+        b, added, stack_log, objs = _via_stack_replan(
+            cfg, ripped, b, added, before, nets, box, scope, objs, stack_n,
+            lambda n: is_power_net(cfg, board, n))
+        if stack_log:
+            seed_notes.extend(stack_log)
     plan = {"moves": [], "drop": [R.describe_obj(o) for o in objs],
-            "add_tracks": [t for n in nets for t in added[n]["tracks"]],
-            "add_vias": [v for n in nets for v in added[n]["vias"]]}
+            "add_tracks": [t for row in added.values() for t in row["tracks"]],
+            "add_vias": [v for row in added.values() for v in row["vias"]]}
+    rep["via_stack"] = stack_log
 
     # Still split: in-band part moves from why-blocked, inside the same transaction.
     owner_q: list[str] = []
@@ -541,6 +834,7 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     rep["per_net"] = per_net
     rep["round"] = best["round"]
     rep["seeds_pruned"] = best["pruned"]
+    rep["seed_events"] = best.get("seed_events") or []
     rep["moves"] = move_log
     rep["owner_questions"] = owner_q
     rep["plan"] = plan
@@ -649,9 +943,38 @@ def format_text(rep: dict, res: dict | None = None) -> str:
              + (f"; kept {len(rep['ripped']['kept'])} (arc / non-through)" if rep["ripped"]["kept"] else "")]
     rs = rep.get("reservations") or {}
     if rs.get("parts"):
-        lines.append(f"  escape-plan seeds from {', '.join(rs['parts'])}: {len(rs['seeded'])} for the replanned nets, "
-                     f"{rs['held_for_other_nets']} held for other nets; pruned unused: "
-                     f"{', '.join(rep.get('seeds_pruned') or []) or 'none'}")
+        fb = sum(1 for r in rs.get("seeded") or [] if r.get("fallback"))
+        lines.append(f"  escape-plan seeds from {', '.join(rs['parts'])}: {len(rs['seeded'])} for the replanned nets"
+                     + (f" ({fb} fallback)" if fb else "")
+                     + f", {rs['held_for_other_nets']} held for other nets")
+        def _ev(e):
+            if isinstance(e, str):
+                return e
+            bit = f"{e.get('ref')}.{e.get('pin')} {e.get('net')} {e.get('reason', '')}"
+            if e.get("round") is not None:
+                bit += f" (round {e['round']}"
+                if e.get("islands_with") is not None:
+                    bit += f", islands {e['islands_with']}->{e['islands_without']}"
+                if e.get("blocking"):
+                    ids = []
+                    for b in e["blocking"]:
+                        ids.append(b.get("name") or b.get("kind") or (f"{b.get('ref')}.{b.get('pad')}" if isinstance(b, dict) else str(b)))
+                    if ids:
+                        bit += ", blocking " + ",".join(str(i) for i in ids)
+                bit += ")"
+            return bit
+        pruned = rep.get("seeds_pruned") or []
+        events = [e for e in (rep.get("seed_events") or []) if isinstance(e, dict) and e.get("reason", "").startswith("kept_")]
+        lines.append("  seeds pruned: " + (", ".join(_ev(e) for e in pruned) if pruned else "none"))
+        if events:
+            lines.append("  seeds kept: " + ", ".join(_ev(e) for e in events))
+        for n in rs.get("seed_notes") or []:
+            if isinstance(n, dict) and n.get("reason"):
+                lines.append(f"  seed note: {n.get('ref')}.{n.get('pin')} {n.get('net')} {n['reason']}")
+    for n in rep.get("via_stack") or []:
+        if isinstance(n, dict) and n.get("moved_vias"):
+            mv = ", ".join(f"{v['net']}@{v['at']}" for v in n["moved_vias"])
+            lines.append(f"  via-stack: moved {mv}")
     lines.append(f"  islands per net (before -> after rip -> after replan), best of round {rep.get('round')}:")
     for p in rep["per_net"]:
         per_layer = ", ".join(f"{k} {v}" for k, v in (p.get("layer_mm") or {}).items())
