@@ -365,7 +365,7 @@ def cmd_why_blocked(a) -> int:
         for net in nets:
             rep = blocked.diagnose(cfg, net, frm=a.from_, to=a.to, track_w=a.width, moves=not a.no_moves,
                                    include_ics=a.include_ics, try_moves=blocked.parse_moves(a.try_move)
-                                   if a.try_move else None)
+                                   if a.try_move else None, time_budget=a.time_budget, quick=a.quick)
             if a.apply_unblock and rep.get("status") == "blocked":
                 rep["apply"] = blocked.apply_unblock(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
             reports.append(rep)
@@ -398,9 +398,9 @@ def cmd_reroute_region(a) -> int:
         return 2
     try:
         rep = reroute.reroute_region(cfg, a.region, nets, margin=a.margin, rip_fanout=a.rip_fanout,
-                                     moves=not a.no_moves, rounds=a.rounds)
+                                     moves=not a.no_moves, rounds=a.rounds, time_budget=a.time_budget)
         res = None
-        if rep["status"] != "unchanged":
+        if rep["status"] in ("connected", "improved"):
             res = reroute.commit(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
     except (ValueError, FileNotFoundError, KeyError) as e:
         print(f"ohmai layout reroute-region: {e}", file=sys.stderr)
@@ -413,7 +413,7 @@ def cmd_reroute_region(a) -> int:
     else:
         print(reroute.format_text(rep, res))
     if res is None:
-        return 0
+        return 0 if rep["status"] == "unchanged" else 1     # timeout / no_path / regression: nothing written
     return 0 if res.get("ok") and (res.get("applied") or a.dry_run or res.get("note")) else 1
 
 
@@ -556,6 +556,10 @@ def add_parser(sub) -> None:
     wb.add_argument("--staged", nargs="?", const="auto", help="diagnose the staged copy instead of the live board")
     wb.add_argument("--width", type=float, help="track width, mm (default: narrowest width handroute tries)")
     wb.add_argument("--no-moves", action="store_true", help="skip part-move candidates (faster)")
+    wb.add_argument("--time-budget", type=float, metavar="S",
+                    help="wall-clock budget per net in seconds (default: handroute.diagnose_seconds, 30)")
+    wb.add_argument("--quick", action="store_true",
+                    help="blockers and flood-fill checks only: one A* confirmation, no joint rip + move search")
     wb.add_argument("--try-move", metavar="REF:DX,DY[;REF:DX,DY]",
                     help="also evaluate this move set (mm, +y = south): courtyards of all parts, copper and edge as "
                          "hard constraints, then whether it opens the route")
@@ -633,6 +637,9 @@ def add_parser(sub) -> None:
                     help="also rip pad-to-via fanout stubs of the region's parts (their nets join the replan)")
     rr.add_argument("--rounds", type=int, help="replan rounds, failed nets first (default: reroute.rounds, 3)")
     rr.add_argument("--no-moves", action="store_true", help="no in-band passive moves inside the transaction")
+    rr.add_argument("--time-budget", type=float, metavar="S",
+                    help="wall-clock budget for the replan in seconds (default: reroute.time_budget, 60); on hit the "
+                         "result is status: timeout and nothing is written")
     rr.add_argument("--dry-run", action="store_true", help="show the plan and validate the change list; no board write")
     rr.add_argument("--no-native", action="store_true",
                     help="local writer + gate only, no KiCad refill/DRC (not recommended)")

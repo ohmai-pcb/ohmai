@@ -150,7 +150,7 @@ def _clearance(rules: dict, net: str, ob: _Ob, ic_ref: str) -> float:
 
     cl = S._pair_clearance(rules, net, ob.net)
     if ob.kind == "pad":
-        cl = max(cl, S._footprint_clearance(rules, ob.ref))
+        cl = max(cl, S._footprint_clearance(rules, ic_ref, ob.ref, pair_ok=True))
     return cl
 
 

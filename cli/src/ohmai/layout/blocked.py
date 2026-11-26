@@ -29,6 +29,7 @@ import math
 import re
 import shutil
 import subprocess
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -359,7 +360,8 @@ def move_violations(board, rules: dict, ref: str, x: float, y: float) -> list[st
             for q in other.pads:
                 if S._same_net(p.net, q.net) or not (cu & L._cu(q.layers)):
                     continue
-                cl = max(S._pair_clearance(rules, p.net, q.net), S._footprint_clearance(rules, ref, q.ref))
+                cl = max(S._pair_clearance(rules, p.net, q.net),
+                         S._footprint_clearance(rules, ref, q.ref, pair_ok=True))
                 gap = pb.distance(box(*q.box))
                 if gap < cl - 1e-6:
                     why.append(f"pad {p.name} [{p.net}] {gap:.3f} mm from pad {q.name} [{q.net}] (needs {cl:.3f})")
@@ -418,11 +420,37 @@ def _owner_question(net: str, cand: dict, band: dict) -> str:
 
 
 # ---------------------------------------------------------------- diagnosis
-def diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str | None = None,
-             fresh_tracks=(), fresh_vias=(), track_w: float | None = None, moves: bool = True,
-             include_ics: bool = False, steps_mm=None, max_blockers: int = 12, max_parts: int = 10,
-             max_pair_blockers: int = 10, window_mm: float = 0.6, max_confirm: int = 4,
-             max_joint: int = 8, try_moves=None) -> dict:
+def diagnose(cfg: dict, net: str, *, time_budget: float | None = None, quick: bool = False, **kw) -> dict:
+    """Why a net is split and what small change would join it, inside a wall-clock budget
+    (`handroute.diagnose_seconds`, default 30 s; an enclosing reroute-region budget is shared). On a spent
+    budget the remaining candidate stages are skipped and the report says `timed_out`. quick=True: blockers and
+    flood-fill checks only, one A* confirmation, no joint rip + move search."""
+    hr, rcfg = cfg.get("handroute") or {}, cfg.get("reroute") or {}
+    seconds = float(time_budget if time_budget is not None else hr.get("diagnose_seconds", 30.0))
+    if quick:
+        kw.update(max_confirm=1, max_joint=0, max_parts=min(int(kw.get("max_parts", 10)), 4),
+                  max_pair_blockers=min(int(kw.get("max_pair_blockers", 10)), 6))
+    t0 = time.monotonic()
+    with R.budget_scope(seconds, int(rcfg.get("max_expand", 20_000_000)), int(rcfg.get("search_expand", 400_000)),
+                        reuse=time_budget is None) as bud:
+        rep = _diagnose(cfg, net, **kw)
+        hit = bud.reason
+    rep["elapsed_s"] = round(time.monotonic() - t0, 1)
+    if quick:
+        rep["quick"] = True
+    if hit:
+        rep["timed_out"] = hit
+        rep.setdefault("notes", []).append(
+            f"search budget spent ({hit}, {rep['elapsed_s']} s): later candidate stages were skipped; rerun with "
+            "--time-budget S for a deeper search")
+    return rep
+
+
+def _diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str | None = None,
+              fresh_tracks=(), fresh_vias=(), track_w: float | None = None, moves: bool = True,
+              include_ics: bool = False, steps_mm=None, max_blockers: int = 12, max_parts: int = 10,
+              max_pair_blockers: int = 10, window_mm: float = 0.6, max_confirm: int = 4,
+              max_joint: int = 8, try_moves=None) -> dict:
     board = board if board is not None else L.load(Path(cfg["board"]))
     band = band_of(cfg)
     sc = Scene(cfg, board, net, track_w=track_w, fresh_tracks=fresh_tracks, fresh_vias=fresh_vias)
@@ -539,6 +567,8 @@ def diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str
                 cats.append("foreign_via")
         elif ob.kind == "track":
             cats.append("foreign_track")
+        elif ob.kind == "zone":
+            cats.append("pour")
         else:
             cats.append(ob.kind)
         if ob.kind != "via" and h["via"] and not h["track"]:
@@ -549,8 +579,10 @@ def diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str
             by_cat[c] = by_cat.get(c, 0) + 1
         # Machine-readable cause: a rule-set clearance (footprint / net-class rule, with the mm it needs) vs plain
         # copper in the way; a layer rule or keepout says so.
-        reason = ("layer_rule" if ob.kind == "layer_rule" else "keepout" if ob.kind in ("keepout", "zone") and
-                  not ob.net else "clearance:rule" if ob.clearance_rule else "clearance:copper")
+        reason = ("layer_rule" if ob.kind == "layer_rule"
+                  else "pour" if ob.kind == "zone"
+                  else "keepout" if ob.kind == "keepout" and not ob.net
+                  else "clearance:rule" if ob.clearance_rule else "clearance:copper")
         blockers.append({**ob.describe(), "categories": cats, "reason": reason,
                          **({"required_mm": round(ob.clearance, 3)} if getattr(ob, "clearance", None) else {}),
                          "frontier_cells": h["cells"],
@@ -558,6 +590,17 @@ def diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str
     rep["by_category"] = dict(sorted(by_cat.items(), key=lambda kv: -kv[1]))
     rep["blockers"] = blockers[:max_blockers]
     rep["blockers_total"] = len(blockers)
+    # Frontier "blocked" used to say "track on In2.Cu" when the cell was a pour fill.
+    for side, info in (rep.get("frontier") or {}).items():
+        closest = [b for b in blockers if side in b.get("sides", [])]
+        if not closest:
+            continue
+        top = closest[0]
+        if top["kind"] == "zone" or "pour" in top.get("categories", []):
+            layer = top.get("layer") or (info.get("blocked") or "").replace("track on ", "")
+            info["blocked"] = f"pour on {layer}" if "via site" not in (info.get("blocked") or "") else "via site (pour)"
+            info["blocked_kind"] = "pour"
+            info["blocked_net"] = top.get("net")
 
     # Unblock candidates, each confirmed by a reachability re-check; rips are confirmed by re-routing what they move.
     rcfg = cfg.get("reroute") or {}
@@ -583,7 +626,8 @@ def diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str
         # The designer's method: rip the blocking runs, move their passives a little, re-route everything.
         failed = [c for c in cands if c["action"].startswith("rehome") and not c.get("rehome_confirmed")
                   and c.get("target_path") is not None]
-        if failed and not any(c.get("rehome_confirmed") or c.get("reroute_confirmed") for c in cands):
+        if (failed and max_joint > 0 and not R.out_of_budget()
+                and not any(c.get("rehome_confirmed") or c.get("reroute_confirmed") for c in cands)):
             cands += _joint_candidates(cfg, board, net, sc, a, b, failed, band, steps_mm, include_ics, stub_max,
                                        fresh_tracks, fresh_vias, max_confirm=max_joint)
     if try_moves:
@@ -593,15 +637,23 @@ def diagnose(cfg: dict, net: str, *, board=None, frm: str | None = None, to: str
         c.pop("_sel", None)
     for c in cands:
         _band_candidate(net, c, band)
-    cands.sort(key=lambda c: (c["cost"], c.get("ref") or "", json.dumps(c.get("vector_mm") or c.get("moves"))))
+        c["astar_confirmed"] = _astar_confirmed(c)
+    cands.sort(key=lambda c: (0 if c.get("astar_confirmed") else 1, c["cost"],
+                              c.get("ref") or "", json.dumps(c.get("vector_mm") or c.get("moves"))))
     for i, c in enumerate(cands, 1):
         c["rank"] = i
     rep["candidates"] = cands
+    if not (band.get("passives_mm") or band.get("ics_mm")):
+        rep["autonomy_note"] = (
+            "autonomous_moves is off (passives_mm 0, ics_mm 0 in layout.yaml): part-move candidates are still "
+            "listed as owner questions and are not applied. Set passives_mm to allow in-band moves.")
     rep["moves_rejected_by_local_check"] = len(rejected_moves)
     rep["moves_rejected_sample"] = rejected_moves[:5]
     oq = [c["owner_question"] for c in cands if c.get("autonomy") == "owner_question"]
     has_local = any(c["autonomy"] in ("in_band", "agent", "needs_rip") for c in cands)
-    rep["owner_questions"] = [] if has_local else oq[:1]
+    # When the band is off, still surface move candidates as owner questions even if a rehome exists.
+    band_on = bool(band.get("passives_mm") or band.get("ics_mm"))
+    rep["owner_questions"] = [] if (has_local and band_on) else oq[:3]
     rep["status"] = "blocked"
     if cands:
         rep["next"] = cands[0].get("how") or cands[0].get("owner_question")
@@ -732,6 +784,8 @@ def _skip_set_candidates(cfg, board, net, sc: Scene, start, goal, items, *, max_
         if sum(1 for c in out if c.get("rehome_confirmed")) >= 2:
             break
         for combo in itertools.combinations(range(len(items)), size):
+            if R.out_of_budget():
+                break
             if any(m <= set(combo) for m in minimal):
                 continue
             obs = _uniq([o for i in combo for o in items[i]["obs"]])
@@ -869,7 +923,7 @@ def _joint_candidates(cfg, board, net, sc: Scene, a, b, failed, band, steps_mm, 
         pairs.sort(key=lambda p: (p[0]["distance_mm"] + p[1]["distance_mm"], abs(p[0]["distance_mm"] - p[1]["distance_mm"])))
         found = False
         for trial in trials + pairs:
-            if confirms >= max_confirm or found:
+            if confirms >= max_confirm or found or R.out_of_budget():
                 break
             if len(trial) == 2:
                 att_all = trial[0]["att"] + [o for o in trial[1]["att"] if not any(o is x for x in trial[0]["att"])]
@@ -1086,6 +1140,8 @@ def _move_candidates(cfg, board, net, sc: Scene, a, b, start, goal, refs, steps_
     base_why: dict[str, set] = {}
     single_refs = set()
     for ref in refs:
+        if R.out_of_budget():
+            break
         fp = board.footprints[ref]
         cls = part_class(ref, band)
         base_why[ref] = set(move_violations(board, rules, ref, fp.x, fp.y))
@@ -1127,6 +1183,8 @@ def _move_candidates(cfg, board, net, sc: Scene, a, b, start, goal, refs, steps_
             break
     tests, combos = 0, 0
     for i, m1 in enumerate(pool):
+        if R.out_of_budget():
+            break
         for m2 in pool[i + 1:]:
             if m1["ref"] == m2["ref"] or tests >= max_pair_tests or combos >= 6:
                 continue
@@ -1364,6 +1422,15 @@ def _pt(p):
 
 
 # ---------------------------------------------------------------- text
+def _astar_confirmed(c: dict) -> bool:
+    """True only when A* actually routed the target (and every ripped net, for a rehome / move_reroute)."""
+    if c["action"].startswith("rehome"):
+        return bool(c.get("rehome_confirmed"))
+    if c["action"] == "move_reroute":
+        return bool(c.get("reroute_confirmed") or not c.get("attached_copper"))
+    return bool(c.get("confirmed", True))
+
+
 def _cand_text(c: dict) -> str:
     act = c["action"]
     if act in ("move_part", "move_parts", "move_reroute"):
@@ -1411,21 +1478,29 @@ def format_text(rep: dict) -> str:
     if others:
         lines.append("  other islands: " + "; ".join(f"{d['island']} [{', '.join(d['pads']) or 'no pads'}]"
                                                     for d in others[:6]))
+    if rep.get("autonomy_note"):
+        lines.append("  " + rep["autonomy_note"])
     if rep.get("by_category"):
         lines.append("  causes: " + ", ".join(f"{k} x{v}" for k, v in rep["by_category"].items()))
     for bl in rep.get("blockers", [])[:6]:
         at = bl.get("at") or bl.get("from")
-        lines.append(f"  - {'/'.join(bl['categories'])}: {bl['kind']} {bl.get('ref', '')}{'.' + bl['pad'] if bl.get('pad') else ''}"
+        kind = "pour" if "pour" in bl.get("categories", []) else bl["kind"]
+        lines.append(f"  - {'/'.join(bl['categories'])}: {kind} {bl.get('ref', '')}{'.' + bl['pad'] if bl.get('pad') else ''}"
                      f" [{bl.get('net') or 'no net'}]" + (f" at {_fmt_xy(at)}" if at else "")
                      + (f" clearance {bl['clearance_mm']} mm" if "clearance_mm" in bl else "")
                      + (f" ({bl['clearance_rule']})" if bl.get("clearance_rule") else "")
                      + (f" -> {bl['reason']}" if bl.get("reason") else ""))
-    if rep.get("candidates"):
-        lines.append("  unblock candidates (confirmed by reachability re-check):")
-        for c in rep["candidates"][:6]:
-            what = _cand_text(c)
-            lines.append(f"  {c['rank']}. [{c['autonomy']}] {what} (cost {c['cost']})")
-    else:
+    confirmed = [c for c in rep.get("candidates") or [] if c.get("astar_confirmed")]
+    pending = [c for c in rep.get("candidates") or [] if not c.get("astar_confirmed")]
+    if confirmed:
+        lines.append("  unblock candidates (A* routed and confirmed):")
+        for c in confirmed[:6]:
+            lines.append(f"  {c['rank']}. [{c['autonomy']}] {_cand_text(c)} (cost {c['cost']})")
+    if pending:
+        lines.append("  not A*-confirmed (flood fill only, or a ripped net could not be re-routed):")
+        for c in pending[:6]:
+            lines.append(f"  {c['rank']}. [{c['autonomy']}] {_cand_text(c)} (cost {c['cost']})")
+    if not confirmed and not pending:
         lines.append("  no small unblock found")
     tm = rep.get("tried_moves")
     if tm:
@@ -1438,6 +1513,10 @@ def format_text(rep: dict) -> str:
         lines.append(f"  only if those fail, ask the owner: {rep['escalate_if_agent_options_fail']}")
     for q in rep.get("owner_questions", []):
         lines.append(f"  owner question: {q}")
+    for n in rep.get("notes", []):
+        lines.append(f"  note: {n}")
+    if "elapsed_s" in rep:
+        lines.append(f"  searched {rep['elapsed_s']} s" + (" (quick)" if rep.get("quick") else ""))
     return "\n".join(lines)
 
 

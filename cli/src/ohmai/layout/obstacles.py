@@ -159,6 +159,7 @@ def _rule(rules: dict, net: str, other: str | None, ref: str | None = None) -> t
     default = S._class_for_net(rules, "")["clearance"]
     mine, theirs = S._class_for_net(rules, net), S._class_for_net(rules, other)
     pair = max(mine["clearance"], theirs["clearance"])
+    # Tracks and vias are not members of the pad's footprint: only one-sided pad_clearances apply.
     fp = S._footprint_clearance(rules, ref) if ref else 0.0
     if fp > pair + 1e-9:
         return fp, f"footprint rule {ref}"

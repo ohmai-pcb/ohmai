@@ -45,14 +45,21 @@ DEFAULTS: dict = {
     "pour": None,                  # {net, layer, zone_clearance, edge, attach, min_neck, local_neck, local}
     "handroute": {"via_cost": 1.6, "plane_window": 4.0, "search_margin": 8.0, "neck_w": 0.15,
                   "neck_classes": ["Default"], "residual_neck": True, "alt_widths": OPEN, "no_inner": [], "no_rip": [], "rip_cap": 4,
-                  "rip_pen": 0.4, "inner": {"cost": 1.0, "max_run": 2.5, "wide_w": 1.4, "narrow_pen": 0.3},
-                  # Layer weights / project layer rules (docs/LAYOUT.md "Routing layers"): layer_cost {layer: mult}
-                  # overrides inner.cost; layer_rules [{name, layers, box | ref, margin, nets, forbid | cost}].
-                  "layer_cost": OPEN, "layer_rules": [], "pour_vias": True,
+                  "rip_pen": 0.4, "inner": {"cost": 3.0, "max_run": 2.5, "wide_w": 1.4, "narrow_pen": 0.3},
+                  # Layer weights / project layer rules (docs/LAYOUT.md "Routing layers"): inner signal layers cost
+                  # inner.cost (3: outer layers first); layer_cost {layer: mult} overrides it; layer_rules
+                  # [{name, layers, box | ref, margin, nets, forbid | cost}]. pour_area_cost: foreign nets inside
+                  # another net's inner-layer pour area (hull of its fill) pay this multiplier ("forbid" blocks,
+                  # 0 off); skipped on layers a layer_rule names.
+                  "layer_cost": OPEN, "layer_rules": [], "pour_vias": True, "pour_area_cost": 8.0,
+                  "diagnose_seconds": 30.0,      # why-blocked wall clock per net (A* confirmations stop after)
                   "budget_seconds": 60.0, "max_searches": 128, "max_total_expand": 2500000,
                   "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN, "diagnose_nets": 4},
     # Regional rip-up and replan (`ohmai layout reroute-region`, docs/LAYOUT.md "Regional rip-up").
-    "reroute": {"margin": 2.0, "rounds": 3, "fanout_stub": 1.5},
+    "reroute": {"margin": 2.0, "rounds": 3, "fanout_stub": 1.5,
+                "time_budget": 60.0,           # s wall clock for the whole replan (status: timeout, board untouched)
+                "max_expand": 20000000,        # total A* expansions across the replan
+                "search_expand": 400000},      # A* expansions per single search
     # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every
     # move becomes an owner question. In-band moves are applied with native DRC and logged as D-entries.
     "autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "require_decision_log": True,
@@ -121,6 +128,7 @@ def load(project, path: Path | None = None) -> dict:
     _check_autonomy(cfg["autonomous_moves"])
     _check_escape_plan(cfg["escape_plan"])
     _check_layer_rules(cfg["handroute"])
+    _check_budgets(cfg)
     cfg["_file"] = str(path) if path.is_file() else None
     root = project.root
     cfg["root"] = str(root)
@@ -149,6 +157,18 @@ def _check_autonomy(band: dict) -> None:
     for key in ("passive_prefixes", "ic_prefixes"):
         if not isinstance(band[key], list) or not all(isinstance(p, str) and p for p in band[key]):
             raise ConfigError(f"layout.autonomous_moves.{key}: expected a list of reference prefixes")
+
+
+def _check_budgets(cfg: dict) -> None:
+    hr, rr = cfg["handroute"], cfg["reroute"]
+    pac = hr.get("pour_area_cost")
+    if not (pac == "forbid" or (not isinstance(pac, bool) and isinstance(pac, (int, float)) and pac >= 0)):
+        raise ConfigError(f"layout.handroute.pour_area_cost: expected a number >= 0 or 'forbid', got {pac!r}")
+    for where, d, key in (("handroute", hr, "diagnose_seconds"), ("reroute", rr, "time_budget"),
+                          ("reroute", rr, "max_expand"), ("reroute", rr, "search_expand")):
+        v = d.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise ConfigError(f"layout.{where}.{key}: expected a positive number, got {v!r}")
 
 
 def _check_layer_rules(hr: dict) -> None:
@@ -221,6 +241,7 @@ def resolve_rules(cfg: dict) -> dict:
     min_via_h = float(r.get("min_through_hole_diameter") or 0.0)
     min_via_ann = float(r.get("min_via_annular_width") or 0.0)
     pad_clearances = {}
+    pad_clearances_pair = {}
     dru_path = Path(cfg["project_file"]).with_suffix(".kicad_dru")
     if dru_path.is_file():
         import re as _re
@@ -245,7 +266,13 @@ def resolve_rules(cfg: dict) -> dict:
             cond = sexp.first(rule, "condition")
             if not cond:
                 continue
-            refs = _re.findall(r"[AB]\.memberOfFootprint\('([^']+)'\)", str(cond[1]))
+            text = str(cond[1])
+            a_refs = _re.findall(r"A\.memberOfFootprint\('([^']+)'\)", text)
+            b_refs = _re.findall(r"B\.memberOfFootprint\('([^']+)'\)", text)
+            # Both A and B in the same footprint: KiCad applies the rule only between that
+            # footprint's own items, not to foreign copper near those pads.
+            both = [r for r in a_refs if r in b_refs]
+            one = [r for r in a_refs + b_refs if r not in both]
             for constraint in sexp.find(rule, "constraint"):
                 if constraint[1] != "clearance":
                     continue
@@ -255,8 +282,11 @@ def resolve_rules(cfg: dict) -> dict:
                 value = str(minimum[1])
                 if not _re.fullmatch(r"[0-9.]+mm", value):
                     continue
-                for ref in refs:
-                    pad_clearances[ref] = max(pad_clearances.get(ref, 0), float(value[:-2]))
+                mm = float(value[:-2])
+                for ref in both:
+                    pad_clearances_pair[ref] = max(pad_clearances_pair.get(ref, 0), mm)
+                for ref in one:
+                    pad_clearances[ref] = max(pad_clearances.get(ref, 0), mm)
         for m in _re.finditer(
             r'\(constraint\s+via_diameter\s*\(min\s+([0-9.]+)\s*mm\)\)', dru
         ):
@@ -277,6 +307,7 @@ def resolve_rules(cfg: dict) -> dict:
         "min_track_width": min_track_w,
         "min_connection": min_connection,
         "pad_clearances": pad_clearances,
+        "pad_clearances_pair": pad_clearances_pair,
         "classes": classes,
         "patterns": [(p["pattern"], p["netclass"]) for p in ns.get("netclass_patterns", []) or []],
         "via_d": cfg["via"]["d"] or classes["Default"].get("via_d") or 0.45,

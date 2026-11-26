@@ -104,7 +104,7 @@ def test_layer_rules_validated(tmp_path):
     (tmp_path / "hardware").mkdir()
     proj = Project(tmp_path, {"hardware": {"pcb": "hardware/t.kicad_pcb"}})
     c = lcfg.load(proj)
-    assert c["handroute"]["inner"]["cost"] == 1.0 and c["handroute"]["layer_rules"] == []
+    assert c["handroute"]["inner"]["cost"] == 3.0 and c["handroute"]["layer_rules"] == []
     assert c["reroute"]["margin"] == 2.0 and c["escape_plan"]["keep_nets"] == []
     ok = "handroute: {layer_rules: [{name: no In2 in power, layers: [In2.Cu], box: [0, 0, 10, 10], cost: 4}]}\n"
     (tmp_path / "hardware" / "layout.yaml").write_text(ok)
@@ -329,3 +329,100 @@ def test_placement_keepout_with_relative_box_uses_rot_box(tmp_path):
                                                   "layers": ["F.Cu"]})
     assert status in ("PASS", "FAIL") and "under L1" in msg
     assert L.rot_box((-1, -0.5, 1, 0.5), 110, 110, 90) == pytest.approx((109.5, 109.0, 110.5, 111.0))
+
+
+# ---------------------------------------------------------------- field fixes: budget, pour labels, pair rules, band note
+def test_default_inner_cost_prefers_outer_layers(tmp_path):
+    (tmp_path / "hardware").mkdir()
+    proj = Project(tmp_path, {"hardware": {"pcb": "hardware/t.kicad_pcb"}})
+    assert lcfg.load(proj)["handroute"]["inner"]["cost"] == 3.0
+    pcb = tmp_path / "four.kicad_pcb"
+    pcb.write_text(F.board([_pad("A", 103, 110)], inner=2))
+    costs = LY.layer_costs({"handroute": {}}, ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"])
+    assert costs[0] == costs[3] == 1.0 and costs[1] == costs[2] == 3.0
+
+
+def test_reroute_region_time_budget_returns_timeout(tmp_path):
+    pcb = _walls_board(tmp_path)
+    cfg = _cfg(tmp_path, pcb, layer_rules=SIG_ON_F)
+    cfg["reroute"] = {"margin": 2.0, "rounds": 3, "fanout_stub": 1.5, "time_budget": 60.0,
+                      "max_expand": 1, "search_expand": 1}
+    before = pcb.read_text()
+    rep = reroute.reroute_region(cfg, "108,105,112,115", ["SIG", "W1", "W2"])
+    assert rep["status"] == "timeout" and rep.get("timeout") and rep["budget"]["hit"]
+    res = reroute.commit(cfg, rep, native=False)
+    assert not res["ok"] and not res["applied"] and pcb.read_text() == before
+    text = reroute.format_text(rep, res)
+    assert "timeout" in text and "budget:" in text
+
+
+def test_pour_is_labelled_separately_from_a_track(tmp_path):
+    """A filled pour across the alley is reported as a pour, not as 'track on F.Cu'."""
+    fps = [_pad("A", 103, 110), _pad("B", 117, 110)]
+    pcb = tmp_path / "pour.kicad_pcb"
+    pcb.write_text(F.board(fps, zones=[("PWR", "F.Cu", (109.0, 100.0, 111.0, 120.0))]))
+    rep = blocked.diagnose(_cfg(tmp_path, pcb, layers=["F.Cu"]), "SIG", moves=False, quick=True)
+    assert rep["status"] == "blocked"
+    assert any("pour" in b.get("categories", []) for b in rep["blockers"])
+    text = blocked.format_text(rep)
+    assert "pour" in text
+    blocked_s = " ".join((rep.get("frontier") or {}).get(s, {}).get("blocked", "") for s in ("from", "to"))
+    assert "pour" in blocked_s
+    assert "track on" not in blocked_s
+
+
+def test_pair_footprint_rule_does_not_apply_to_foreign_copper(tmp_path):
+    """A both-in-footprint rule (U1 vs U1) must not inflate clearance to a foreign pad or track."""
+    from ohmai.layout import obstacles as O
+    from ohmai.layout import steps as S
+    from ohmai.layout.grid import Grid
+
+    rules = {"classes": {"Default": {"clearance": 0.1, "width": 0.15, "via_d": 0.45, "via_h": 0.2, "name": "Default"}},
+             "patterns": [], "pad_clearances": {}, "pad_clearances_pair": {"U1": 0.2},
+             "hole_hole": 0.25}
+    # One-sided / no refs: default 0.1. Pair + both U1: 0.2. Pair + U1 and C1: still 0.1.
+    assert S._footprint_clearance(rules, "U1") == 0.0
+    assert S._footprint_clearance(rules, "U1", "U1", pair_ok=True) == 0.2
+    assert S._footprint_clearance(rules, "U1", "C1", pair_ok=True) == 0.0
+    assert S._pad_clearance(rules, "SIG", type("P", (), {"ref": "U1", "net": "ACP"})()) == 0.1
+    u1 = F.qfn("U1", 110, 110, {1: "ACP", 2: "ACN", 9: "GND", 33: "GND"}, per_side=8, pitch=0.4,
+               pad_w=0.2, pad_l=0.6, centre=1.95, ep=2.6, cy=2.6)
+    pcb = tmp_path / "fp.kicad_pcb"
+    pcb.write_text(F.board([u1, _pad("A", 103, 110), _pad("B", 117, 110)]))
+    board = L.load(pcb)
+    g = Grid.around((100, 100, 120, 120), 0.05)
+    obs = O.build(board, "SIG", ["F.Cu"], rules, g, board.edge_box, 0.15, 0.45, 0.2)
+    u1_pads = [o for o in obs if o.kind == "pad" and o.ref == "U1"]
+    assert u1_pads and all(abs(o.clearance - 0.1) < 1e-9 for o in u1_pads)
+    assert all(o.clearance_rule is None or "footprint" not in (o.clearance_rule or "") for o in u1_pads)
+
+
+def test_band_off_note_and_moves_still_listed(tmp_path):
+    pcb = tmp_path / "door.kicad_pcb"
+    c1 = F.two_pad("C1", 110, 110.25, "N1", "N2", rot=90, pitch=0.6, size=(0.5, 0.5))
+    pcb.write_text(F.board([_pad("A", 103, 110), _pad("B", 117, 110), c1],
+                           tracks=[("WALL", (110, 100), (110, 109.3), "F.Cu"),
+                                   ("WALL", (110, 111.15), (110, 120), "F.Cu")]))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu"])   # band off (default)
+    rep = blocked.diagnose(cfg, "SIG")
+    assert rep["autonomous_moves"]["passives_mm"] == 0.0
+    assert "autonomous_moves is off" in (rep.get("autonomy_note") or "")
+    moves = [c for c in rep["candidates"] if c["action"] in ("move_part", "move_parts", "move_reroute")]
+    assert moves and all(c["autonomy"] == "owner_question" for c in moves)
+    text = blocked.format_text(rep)
+    assert "autonomous_moves is off" in text
+    confirmed = [c for c in rep["candidates"] if c.get("astar_confirmed")]
+    pending = [c for c in rep["candidates"] if not c.get("astar_confirmed")]
+    if confirmed:
+        assert "A* routed and confirmed" in text
+    if pending:
+        assert "not A*-confirmed" in text
+
+
+def test_layer_lengths_reported_on_reroute(tmp_path):
+    pcb = _walls_board(tmp_path)
+    cfg = _cfg(tmp_path, pcb, layer_rules=SIG_ON_F)
+    rep = reroute.reroute_region(cfg, "108,105,112,115", ["SIG", "W1", "W2"])
+    assert rep["layer_mm"] and isinstance(rep["layer_mm"], dict)
+    assert all(p.get("layer_mm") is not None for p in rep["per_net"])
+    assert "F.Cu" in reroute.format_text(rep)

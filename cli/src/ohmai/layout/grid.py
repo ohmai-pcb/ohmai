@@ -119,19 +119,29 @@ def astar(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float,
         dy, dx = abs(y - cy), abs(x - cx)
         return (max(dx, dy) + 0.414 * min(dx, dy)) * res * 0.9 - spread
 
+    # h is admissible and consistent: octile distance x 0.9 to the goal centroid minus the goal spread, and every
+    # step costs at least res x min(cost_mult) (scaled in below), every penalty and via cost is >= 0.
+    hmin = min([float(v) for v in cost_mult.values()] or [1.0])
+    hmin = max(0.0, min(hmin, 1.0)) if hmin < 1.0 else 1.0
+
+    def hh(y, x):
+        return max(0.0, h(y, x)) * hmin
+
     best: dict = {}
     pq: list = []
     for s in starts:
         best[s] = 0.0
-        heapq.heappush(pq, (h(s[1], s[2]), 0.0, s, None))
+        heapq.heappush(pq, (hh(s[1], s[2]), -0.0, s, None))
     parent: dict = {}
     n = 0
     while pq:
         # Search count is checked at entry; this in-flight search may finish at the cap.
         if budget is not None and (budget.expanded >= budget.max_expand or
-                                   time.monotonic() >= budget.deadline):
+                                   (n & 255) == 0 and time.monotonic() >= budget.deadline):
             return None
-        _f, g, s, par = heapq.heappop(pq)
+        # Ties on f go to the deeper node (larger g), so open plateaus are not flooded breadth-first.
+        _f, ng_, s, par = heapq.heappop(pq)
+        g = -ng_
         if g > best.get(s, 1e18) + 1e-9 or s in parent:
             continue
         parent[s] = par
@@ -155,7 +165,7 @@ def astar(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float,
                 t = (l_, yy, xx)
                 if ng < best.get(t, 1e18):
                     best[t] = ng
-                    heapq.heappush(pq, (ng + h(yy, xx), ng, t, s))
+                    heapq.heappush(pq, (ng + hh(yy, xx), -ng, t, s))
         if viaok[y, x] and not near_path_via(parent, s, y, x, pitch_cells):
             for l2 in layers:
                 if l2 != l_ and free[l2][y, x]:
@@ -163,7 +173,7 @@ def astar(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float,
                     t = (l2, y, x)
                     if ng < best.get(t, 1e18):
                         best[t] = ng
-                        heapq.heappush(pq, (ng + h(y, x), ng, t, s))
+                        heapq.heappush(pq, (ng + hh(y, x), -ng, t, s))
     return None
 
 

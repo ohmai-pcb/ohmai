@@ -330,8 +330,30 @@ def _fresh(rows) -> tuple[list[dict], list[dict]]:
 
 
 def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | None = None, rip_fanout: bool = False,
-                   moves: bool = True, rounds: int | None = None) -> dict:
-    """Plan a regional rip-up (nothing is written; see `commit`)."""
+                   moves: bool = True, rounds: int | None = None, time_budget: float | None = None) -> dict:
+    """Plan a regional rip-up (nothing is written; see `commit`) inside a wall-clock + A* expansion budget
+    (`reroute.time_budget` s, `reroute.max_expand` total, `reroute.search_expand` per search). A spent budget
+    gives status `timeout`; nets that stay split without hitting it give `no_path`. Neither is ever committed."""
+    rcfg = cfg.get("reroute") or {}
+    seconds = float(time_budget if time_budget is not None else rcfg.get("time_budget", 60.0))
+    with R.budget_scope(seconds, int(rcfg.get("max_expand", 20_000_000)),
+                        int(rcfg.get("search_expand", 400_000))) as bud:
+        rep = _reroute_region(cfg, region, nets, margin=margin, rip_fanout=rip_fanout, moves=moves, rounds=rounds)
+        rep["budget"] = R.budget_report(bud)
+    split = [p["net"] for p in rep["per_net"] if p["islands_after"] > 1]
+    if bud.reason and (split or rep["status"] in ("unchanged", "regression")):
+        rep["status"] = "timeout"
+        rep["timeout"] = (f"{bud.reason}: {rep['budget']['used_s']} s / {rep['budget']['expanded']} A* expansions "
+                          f"used; still split: {', '.join(split) or 'none'}; nothing is written")
+    elif rep["status"] == "unchanged" and split:
+        rep["status"] = "no_path"
+    tracks = rep["plan"]["add_tracks"]
+    rep["layer_mm"] = R.layer_lengths(tracks)
+    return rep
+
+
+def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | None = None, rip_fanout: bool = False,
+                    moves: bool = True, rounds: int | None = None) -> dict:
     from . import blocked as B
     from . import escapeplan as E
 
@@ -404,6 +426,8 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
     best = None
     failed_first: list[str] = []
     for rnd in range(max(1, rounds)):
+        if rnd and R.out_of_budget():
+            break
         seq = failed_first + [n for n in order if n not in failed_first]
         b = ripped
         added: dict[str, dict] = {}
@@ -459,6 +483,8 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
     move_log: list[dict] = []
     if moves:
         for net in [n for n in nets if added[n]["islands_after"] > 1][:2]:
+            if R.out_of_budget():
+                break
             try:
                 drep = B.diagnose(cfg, net, board=b)
             except Exception as e:   # diagnosis is advisory here
@@ -508,6 +534,7 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
                         "islands_before": before[n], "islands_after_rip": after_rip[n],
                         "islands_after": R.islands_in(cfg, b, n, scope(n)),
                         "seeded": added[n]["seeded"],
+                        "layer_mm": R.layer_lengths([t for t in plan["add_tracks"] if t["net"] == n]),
                         "tracks": sum(1 for t in plan["add_tracks"] if t["net"] == n),
                         "vias": sum(1 for v in plan["add_vias"] if v["net"] == n),
                         "length_mm": R.copper_length([t for t in plan["add_tracks"] if t["net"] == n])})
@@ -594,6 +621,10 @@ def commit(cfg: dict, rep: dict, *, dry_run: bool = False, native: bool = True) 
     if rep.get("regressions"):
         return {"ok": False, "applied": False, "error": "plan regresses " + ", ".join(rep["regressions"])
                 + "; nothing written"}
+    if rep.get("status") in ("timeout", "no_path"):
+        return {"ok": False, "applied": False, "status": rep["status"],
+                "error": (rep.get("timeout") or "no path for " + ", ".join(
+                    p["net"] for p in rep["per_net"] if p["islands_after"] > 1)) + "; nothing written"}
     if not rep["plan"]["drop"] and not rep["plan"]["add_tracks"] and not rep["plan"]["moves"]:
         return {"ok": True, "applied": False, "note": "nothing to change"}
     res = apply_plan(cfg, rep["plan"], dry_run=dry_run, native=native, gate=gate_for(cfg, rep))
@@ -623,8 +654,18 @@ def format_text(rep: dict, res: dict | None = None) -> str:
                      f"{', '.join(rep.get('seeds_pruned') or []) or 'none'}")
     lines.append(f"  islands per net (before -> after rip -> after replan), best of round {rep.get('round')}:")
     for p in rep["per_net"]:
+        per_layer = ", ".join(f"{k} {v}" for k, v in (p.get("layer_mm") or {}).items())
         lines.append(f"    {p['net']}: {p['islands_before']} -> {p['islands_after_rip']} -> {p['islands_after']}"
-                     f"  ({p['tracks']} track(s), {p['vias']} via(s), {p['length_mm']} mm; {p['scope']})")
+                     f"  ({p['tracks']} track(s), {p['vias']} via(s), {p['length_mm']} mm"
+                     + (f" [{per_layer}]" if per_layer else "") + f"; {p['scope']})")
+    if rep.get("layer_mm"):
+        lines.append("  new copper per layer (mm): " + ", ".join(f"{k} {v}" for k, v in rep["layer_mm"].items()))
+    bud = rep.get("budget")
+    if bud:
+        lines.append(f"  budget: {bud['used_s']} / {bud['seconds']} s, {bud['expanded']} A* expansions"
+                     + (f" - HIT ({bud['hit']})" if bud.get("hit") else ""))
+    if rep.get("timeout"):
+        lines.append(f"  timeout: {rep['timeout']}")
     for m in rep.get("moves") or []:
         mv = ", ".join(f"{x['ref']} ({x['vector_mm'][0]:+.2f}, {x['vector_mm'][1]:+.2f}) mm" for x in m["moves"])
         lines.append(f"  in-band move for {m['net']}: {mv} (D-entry on apply)")

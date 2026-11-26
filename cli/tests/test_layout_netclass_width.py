@@ -620,3 +620,20 @@ def test_safety_netclass_is_not_relaxed_between_same_ic_pads():
     assert not steps._fanout_escape_ok(pad=source, vx=1.5, vy=0, via_d=0.45, stub_w=0.15,
                                        stub_layer='F.Cu', rules=rules, all_pads=[foreign],
                                        segments=[], vias=[], zones=[], planned=[], pad_gap=0.12)
+
+
+def test_dru_both_in_footprint_is_pair_only(tmp_path):
+    """A.memberOfFootprint('U1') && B.memberOfFootprint('U1') is not applied to foreign copper."""
+    cfg, pcb = _proj(tmp_path)
+    pcb.with_suffix(".kicad_dru").write_text('''(version 1)
+(rule "u1 pins" (constraint clearance (min 0.2mm))
+  (condition "A.memberOfFootprint('U1') && B.memberOfFootprint('U1')"))
+(rule "fictional safety" (constraint clearance (min 2.0mm))
+  (condition "A.memberOfFootprint('R2') && A.Net != B.Net"))''')
+    rules = lcfg.resolve_rules(cfg)
+    assert rules["pad_clearances_pair"] == {"U1": 0.2}
+    assert rules["pad_clearances"] == {"R2": 2.0}
+    from ohmai.layout import steps as S
+    assert S._footprint_clearance(rules, "U1", "U1", pair_ok=True) == 0.2
+    assert S._footprint_clearance(rules, "U1") == 0.0
+    assert S._footprint_clearance(rules, "R2") == 2.0

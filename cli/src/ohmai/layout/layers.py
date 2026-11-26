@@ -59,9 +59,11 @@ def plane_layers(cfg: dict) -> set[str]:
     return {v for v in (cfg.get("planes") or {}).values() if isinstance(v, str)} - set(OUTER)
 
 
-def layer_costs(cfg: dict, layers: list[str]) -> dict[int, float]:
+def layer_costs(cfg: dict, layers: list[str], board=None) -> dict[int, float]:
+    """Per-layer step multiplier: outer layers 1.0, inner signal layers `inner.cost` (default 3, so the router
+    prefers outer layers), `layer_cost` overrides any layer."""
     hr = cfg.get("handroute") or {}
-    inner = float((hr.get("inner") or {}).get("cost", 1.0))
+    inner = float((hr.get("inner") or {}).get("cost", 3.0))
     lc = hr.get("layer_cost") or {}
     return {i: float(lc.get(n, 1.0 if n in OUTER else inner)) for i, n in enumerate(layers)}
 
@@ -118,13 +120,27 @@ def rule_obstacles(cfg: dict, board, net: str, layers: list[str], g, start_oid: 
                 ob.masks.append((li, *m))
         if ob.masks:
             out.append(ob)
+    if (hr.get("pour_area_cost", 8.0) == "forbid") and board is not None:
+        for k, (ly, zn, area) in enumerate(pour_areas(cfg, board, net, layers)):
+            m = _area_mask(g, area)
+            if m.any():
+                ob = O.Obstacle(start_oid + 500 + k, "layer_rule", geom={"rule": f"pour area {zn} {ly}"})
+                ob.masks.append((layers.index(ly), 0, 0, m))
+                out.append(ob)
     return out
 
 
 def rule_penalty(cfg: dict, board, net: str, layers: list[str], g):
-    """Per-cell A* penalty (mm per step) for `layer_rules` entries with `cost: N`, or None."""
+    """Per-cell A* penalty (mm per step) for `layer_rules` entries with `cost: N` and other nets' inner-layer pour
+    areas (`pour_area_cost`), or None."""
     hr = cfg.get("handroute") or {}
     pen = None
+    pac = hr.get("pour_area_cost", 8.0)
+    if board is not None and pac and pac != "forbid":
+        for li, m in pour_area_masks(cfg, board, net, layers, g).items():
+            if pen is None:
+                pen = {i: np.zeros((g.ny, g.nx)) for i in range(len(layers))}
+            pen[li][m] += (float(pac) - 1.0) * g.res
     for rule in hr.get("layer_rules") or []:
         if rule.get("forbid") or "cost" not in rule or not _matches(rule.get("nets"), net):
             continue
@@ -144,6 +160,56 @@ def rule_penalty(cfg: dict, board, net: str, layers: list[str], g):
                 ix1, iy1 = g.cell(box[2], box[3])
                 pen[li][max(0, iy0):max(0, iy1 + 1), max(0, ix0):max(0, ix1 + 1)] += extra
     return pen
+
+
+def pour_areas(cfg: dict, board, net: str, layers: list[str]) -> list[tuple[str, str, object]]:
+    """(layer, pour net, shapely area) for other nets' pours on inner non-plane routing layers: the convex hull of
+    the zone's fill (or outline). Layers named by a layer_rule are left to that rule."""
+    from shapely.geometry import MultiPoint
+
+    hr = cfg.get("handroute") or {}
+    if not hr.get("pour_area_cost", 8.0):
+        return []
+    ruled = {ly for r in hr.get("layer_rules") or [] for ly in r.get("layers") or []}
+    planes = plane_layers(cfg)
+    pts: dict[tuple[str, str], list] = {}
+    for z in getattr(board, "zones", []) or []:
+        if (not z.net or z.net == net or z.layer in OUTER or z.layer not in layers or z.layer in ruled
+                or z.layer in planes or not z.polygon):
+            continue
+        pts.setdefault((z.layer, z.net), []).extend(z.polygon)
+    out = []
+    for (ly, zn), p in sorted(pts.items()):
+        hull = MultiPoint(p).convex_hull
+        if hull.area > 0:
+            out.append((ly, zn, hull))
+    return out
+
+
+def _area_mask(g, area):
+    import shapely
+
+    x0, y0, x1, y1 = area.bounds
+    ix0, iy0 = max(0, int((x0 - g.x0) / g.res)), max(0, int((y0 - g.y0) / g.res))
+    ix1, iy1 = min(g.nx - 1, int((x1 - g.x0) / g.res)), min(g.ny - 1, int((y1 - g.y0) / g.res))
+    m = np.zeros((g.ny, g.nx), dtype=bool)
+    if ix1 < ix0 or iy1 < iy0:
+        return m
+    xs = g.x0 + (np.arange(ix0, ix1 + 1) + 0.5) * g.res
+    ys = g.y0 + (np.arange(iy0, iy1 + 1) + 0.5) * g.res
+    xx, yy = np.meshgrid(xs, ys)
+    m[iy0:iy1 + 1, ix0:ix1 + 1] = shapely.contains_xy(area, xx, yy)
+    return m
+
+
+def pour_area_masks(cfg: dict, board, net: str, layers: list[str], g) -> dict[int, np.ndarray]:
+    """Layer index -> cells inside another net's inner-layer pour area."""
+    out: dict[int, np.ndarray] = {}
+    for ly, _zn, area in pour_areas(cfg, board, net, layers):
+        li = layers.index(ly)
+        m = _area_mask(g, area)
+        out[li] = (out[li] | m) if li in out else m
+    return out
 
 
 def run_violations(cfg: dict, layers: list[str], runs) -> list[str]:

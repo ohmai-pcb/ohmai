@@ -72,6 +72,13 @@ Historical internal project names are anonymized aliases, not public repositorie
   - notes never suggest a clearance-rule change.
 - Fanout steers each pin to its own reserved escape site first, and reservations drop automatically for pins
   that already carry copper.
+- Field fixes after regional rip-up testing: `--time-budget` / `--quick` and a wall-clock + A* expansion cap
+  so a costed inner-layer search returns `timeout` / `no_path` instead of hanging; inner signal layers now
+  cost 3 by default (outer first) with `pour_area_cost` in another net's inner pour; new copper is reported
+  per layer; only A*-routed rehomes are listed as confirmed; filled pours are labelled separately from
+  tracks; a both-in-footprint DRU rule (`A.memberOfFootprint('U1') && B.memberOfFootprint('U1')`) is not
+  applied to foreign copper; when `autonomous_moves` is off the report says so and still lists part moves
+  as owner questions.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

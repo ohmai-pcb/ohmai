@@ -52,8 +52,9 @@ def strip(ref, x, y, nets, pitch=1.0, vertical=True):
             "cy": (-0.7, -0.5, 0.7, L + 0.5) if vertical else (-0.5, -0.7, L + 0.5, 0.7)}
 
 
-def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120), inner: int = 0) -> str:
-    """Synthetic board. tracks: (net, a, b, layer[, width]); inner: number of In1..InN copper layers."""
+def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120), inner: int = 0, zones=()) -> str:
+    """Synthetic board. tracks: (net, a, b, layer[, width]); zones: (net, layer, (x0,y0,x1,y1));
+    inner: number of In1..InN copper layers."""
     nets = [""]
     for fp in footprints:
         for p in fp["pads"]:
@@ -65,6 +66,9 @@ def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120), inner: int 
     for t in tracks:
         if t[0] not in nets:
             nets.append(t[0])
+    for z in zones:
+        if z[0] and z[0] not in nets:
+            nets.append(z[0])
     num = {n: i for i, n in enumerate(nets)}
     out = ['(kicad_pcb\n\t(version 20241229)\n\t(generator "ohmai-fixture")\n\t(generator_version "9.0")',
            '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")',
@@ -103,5 +107,17 @@ def board(footprints, vias=(), tracks=(), edge=(100, 100, 120, 120), inner: int 
     for i, (net, a, b, layer, *w) in enumerate(tracks):
         out.append(f'\t(segment\n\t\t(start {a[0]} {a[1]})\n\t\t(end {b[0]} {b[1]})\n\t\t(width {w[0] if w else 0.15})\n'
                    f'\t\t(layer "{layer}")\n\t\t(net {num[net]})\n\t\t(uuid "{_u(f"seg{i}")}")\n\t)')
+    for i, (net, layer, box) in enumerate(zones):
+        x0, y0, x1, y1 = box
+        pts = f'(xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})'
+        nid = num[net] if net else 0
+        out.append(
+            f'\t(zone\n\t\t(net {nid})\n\t\t(net_name "{net}")\n\t\t(layer "{layer}")\n'
+            f'\t\t(uuid "{_u(f"zone{i}")}")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0.2)\n'
+            f'\t\t)\n\t\t(min_thickness 0.2)\n\t\t(filled_areas_thickness no)\n'
+            f'\t\t(fill yes\n\t\t\t(thermal_gap 0.3)\n\t\t\t(thermal_bridge_width 0.3)\n\t\t)\n'
+            f'\t\t(polygon\n\t\t\t(pts\n\t\t\t\t{pts}\n\t\t\t)\n\t\t)\n'
+            f'\t\t(filled_polygon\n\t\t\t(layer "{layer}")\n\t\t\t(pts\n\t\t\t\t{pts}\n\t\t\t)\n\t\t)\n\t)'
+        )
     out.append("\t(embedded_fonts no)\n)\n")
     return "\n".join(out)

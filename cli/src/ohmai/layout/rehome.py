@@ -12,9 +12,49 @@ from __future__ import annotations
 
 import copy
 import math
+from contextlib import contextmanager
 
 from . import grid as grid_mod
 from . import placement as L
+
+# Wall-clock / expansion budget shared by every A* call of one command (why-blocked net, reroute-region run).
+_BUDGET: list = []
+
+
+@contextmanager
+def budget_scope(seconds: float, max_expand: int = 20_000_000, per_search: int | None = None, reuse: bool = False):
+    """Every find_path inside the block shares one SearchBudget (wall clock + total A* expansions; `per_search`
+    caps one A* call). reuse=True keeps an enclosing budget instead (why-blocked inside reroute-region)."""
+    if reuse and _BUDGET:
+        yield _BUDGET[-1]
+        return
+    b = grid_mod.SearchBudget(seconds=max(0.1, float(seconds)), max_expand=max(1, int(max_expand)),
+                              max_searches=10**9)
+    b.per_search = int(per_search) if per_search else None
+    b.seconds = float(seconds)
+    _BUDGET.append(b)
+    try:
+        yield b
+    finally:
+        _BUDGET.pop()
+
+
+def current_budget():
+    return _BUDGET[-1] if _BUDGET else None
+
+
+def budget_report(b) -> dict:
+    import time as _t
+
+    left = b.deadline - _t.monotonic()
+    return {"seconds": round(getattr(b, "seconds", 0.0), 1), "used_s": round(getattr(b, "seconds", 0.0) - max(0.0, left), 1),
+            "expanded": b.expanded, "max_expand": b.max_expand, "hit": b.reason}
+
+
+def out_of_budget() -> str | None:
+    """'time_budget' / 'expansion_budget' once the active budget is spent, else None."""
+    b = current_budget()
+    return b.reason if b is not None else None
 
 
 def edited(board, *, drop=(), add_tracks=(), add_vias=(), moves=()):
@@ -145,21 +185,46 @@ def find_path(sc, start, goal, *, free=None, viaok=None, budget=None):
     goals = {c for c in goals if free[c[0]][c[1], c[2]]}
     if not starts or not goals:
         return None
+    import numpy as np
+
+    budget = budget if budget is not None else current_budget()
+    if budget is not None and budget.reason:
+        return None
     hr = sc.cfg.get("handroute") or {}
     rules = sc.rules
-    cost = layers_mod.layer_costs(sc.cfg, sc.layers)
+    cost = layers_mod.layer_costs(sc.cfg, sc.layers, board=sc.board)
     pen = layers_mod.rule_penalty(sc.cfg, sc.board, sc.net, sc.layers, g)
     via_cost = float(hr.get("via_cost", 1.6))
     pitch = grid_mod.via_pitch_cells(sc.via_h, float(rules.get("hole_hole", rules.get("hole_to_hole", 0.25))), g.res)
-    kw = {"pen": pen, "max_expand": int(hr.get("max_expand", 2_500_000)), "budget": budget}
-    path = grid_mod.astar(free, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, **kw)
+    per_search = int(getattr(budget, "per_search", None) or hr.get("max_expand", 2_500_000))
+    kw = {"max_expand": per_search, "budget": budget}
     planes = [i for i, n in enumerate(sc.layers) if n in layers_mod.plane_layers(sc.cfg)]
-    if path and planes and layers_mod.run_violations(sc.cfg, sc.layers, grid_mod.simplify(path, g.xy)):
-        import numpy as np
 
-        nop = {li: (np.zeros_like(a) if li in planes else a) for li, a in free.items()}
-        path = grid_mod.astar(nop, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, **kw)
-    return path
+    def run(fr, pn, cap):
+        p = grid_mod.astar(fr, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, pen=pn,
+                           **{**kw, "max_expand": cap})
+        if p and planes and layers_mod.run_violations(sc.cfg, sc.layers, grid_mod.simplify(p, g.xy)):
+            nop = {li: (np.zeros_like(a) if li in planes else a) for li, a in fr.items()}
+            p = grid_mod.astar(nop, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, pen=pn,
+                               **{**kw, "max_expand": cap})
+        return p
+
+    # Cheap layers first: only the cheapest layers and no penalised (costed-rule) cells. Costed layers and regions
+    # are searched only when that finds no path, so a costed area never floods the open set of an easy route.
+    cmin = min(cost.values()) if cost else 1.0
+    cheap = {li: a for li, a in free.items() if cost.get(li, 1.0) <= cmin + 1e-9}
+    if pen is not None:
+        cheap = {li: (a & ~(pen[li] > 0) if li in pen else a) for li, a in cheap.items()}
+    costed = len(cheap) < len(free) or pen is not None
+    if costed:
+        sub = {li: (cheap[li] if li in cheap else np.zeros_like(a)) for li, a in free.items()}
+        if any(sub[c[0]][c[1], c[2]] for c in starts) and any(sub[c[0]][c[1], c[2]] for c in goals):
+            path = run(sub, None, max(1, per_search // 4))
+            if path:
+                return path
+            if budget is not None and budget.reason:
+                return None
+    return run(free, pen, per_search)
 
 
 def path_copper(sc, path, net: str | None = None) -> tuple[list[dict], list[dict]]:
@@ -190,6 +255,8 @@ def connect(cfg: dict, board, net: str, *, window=None, fresh_tracks=(), fresh_v
     before = None
     n = 0
     for _ in range(max_paths + 1):
+        if out_of_budget():
+            break
         sc = Scene(cfg, b, net, track_w=track_w, fresh_tracks=fresh_tracks, fresh_vias=fresh_vias, window=window)
         n = len(sc.islands)
         before = n if before is None else before
@@ -217,4 +284,12 @@ def connect(cfg: dict, board, net: str, *, window=None, fresh_tracks=(), fresh_v
         vias += v
         b = edited(b, add_tracks=t, add_vias=v)
     return {"ok": False, "net": net, "islands_before": before, "islands_after": n, "tracks": tracks, "vias": vias,
-            "length_mm": copper_length(tracks)}
+            "length_mm": copper_length(tracks), **({"budget_hit": out_of_budget()} if out_of_budget() else {})}
+
+
+def layer_lengths(tracks) -> dict[str, float]:
+    """Track length per copper layer, mm."""
+    out: dict[str, float] = {}
+    for t in tracks:
+        out[t["layer"]] = out.get(t["layer"], 0.0) + math.hypot(t["x1"] - t["x0"], t["y1"] - t["y0"])
+    return {k: round(v, 3) for k, v in sorted(out.items())}

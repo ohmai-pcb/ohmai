@@ -73,12 +73,23 @@ def _pair_clearance(rules: dict, net_a: str | None, net_b: str | None) -> float:
 
 
 
-def _footprint_clearance(rules: dict, *refs: str) -> float:
-    return max((float(cl) for pattern, cl in rules.get("pad_clearances", {}).items()
-                if any(fnmatch.fnmatchcase(ref, pattern) for ref in refs)), default=0.0)
+def _footprint_clearance(rules: dict, *refs: str, pair_ok: bool = False) -> float:
+    """Custom footprint clearance. One-sided rules (`pad_clearances`) apply when any ref matches.
+    Pair rules (`pad_clearances_pair`, from `A.memberOfFootprint('U1') && B.memberOfFootprint('U1')`)
+    apply only when pair_ok is true and every ref is in that footprint — never to foreign copper."""
+    cl = 0.0
+    for pattern, v in (rules.get("pad_clearances") or {}).items():
+        if any(fnmatch.fnmatchcase(ref, pattern) for ref in refs):
+            cl = max(cl, float(v))
+    if pair_ok and refs:
+        for pattern, v in (rules.get("pad_clearances_pair") or {}).items():
+            if all(fnmatch.fnmatchcase(ref, pattern) for ref in refs):
+                cl = max(cl, float(v))
+    return cl
 
 
 def _pad_clearance(rules: dict, net: str, pad) -> float:
+    # A track/via of `net` is not a member of the pad's footprint, so pair rules do not apply.
     return max(_pair_clearance(rules, net, pad.net), _footprint_clearance(rules, pad.ref))
 
 
@@ -222,7 +233,8 @@ def _fanout_escape_ok(
     def _cl(other_net: str, other_pad=None) -> float:
         # Explicit custom footprint rules are never relaxed to an IC toe gap.
         refs = (pad.ref, other_pad.ref) if other_pad is not None else (pad.ref,)
-        explicit = _footprint_clearance(rules, *refs)
+        same_fp = other_pad is not None and getattr(other_pad, "ref", None) == pad.ref
+        explicit = _footprint_clearance(rules, *refs, pair_ok=same_fp)
         # Max of pair clearance and fanout pad_gap so dense QFN toes still clear.
         # Same-footprint pads are already denser than power netclass clearance (0.4 mm
         # pitch vs 0.5 mm BATT); use pad_gap only between toes of this IC.
