@@ -613,22 +613,53 @@ def _via_region_tracks(board, via, box) -> list:
             out.append(s)
     return out
 
-def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, stack_n, power_of):
-    """Jointly rip a small nearby set of foreign vias, rehome them with still-split targets.
 
-    A candidate is kept only when a still-split requested net improves and no previously-whole net regresses.
-    Via sites on a foreign pad / EPAD are refused.
+def _stack_candidates(ripped, objs, box, requested, nets, power_of) -> list[dict]:
+    """Foreign vias still on the ripped board, plus already-ripped vias of non-target nets."""
+    seen: set[tuple] = set()
+    out: list[dict] = []
+
+    def take(v, source: str):
+        key = (v.net, round(v.x, 4), round(v.y, 4))
+        if key in seen:
+            return
+        if not (box[0] <= v.x <= box[2] and box[1] <= v.y <= box[3]):
+            return
+        seen.add(key)
+        out.append({"via": v, "net": v.net, "at": [round(v.x, 4), round(v.y, 4)], "source": source})
+
+    for o in objs:
+        if not hasattr(o, "x0") and o.net and o.net not in requested:
+            take(o, "ripped")
+    for v in ripped.vias:
+        if v.net not in nets and not power_of(v.net):
+            take(v, "foreign")
+    return out
+
+
+def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, stack_n, power_of,
+                      requested=None):
+    """Jointly rip a small nearby set of vias, rehome them with still-split targets.
+
+    Candidates are foreign vias still on the board and already-ripped vias of non-target nets
+    (fanout-ripped). A candidate is kept only when a still-split requested net improves and no
+    previously-whole net regresses. Via sites on a foreign pad / EPAD are refused.
+
+    Returns (board, added, report, objs) where report always has candidates, tried, kept, reason.
     """
     from itertools import combinations
 
+    requested = list(requested if requested is not None else nets)
+    report = {"candidates": [], "tried": [], "kept": [], "reason": None}
     split = [n for n in nets if added[n]["islands_after"] > 1]
     if not split:
-        return b, added, [], objs
-    foreign = [v for v in ripped.vias
-               if v.net not in nets and not power_of(v.net)
-               and box[0] <= v.x <= box[2] and box[1] <= v.y <= box[3]]
-    if not foreign:
-        return b, added, [], objs
+        report["reason"] = "targets_connected"
+        return b, added, report, objs
+    cands = _stack_candidates(ripped, objs, box, requested, nets, power_of)
+    report["candidates"] = [{"net": c["net"], "at": c["at"], "source": c["source"]} for c in cands]
+    if not cands:
+        report["reason"] = "no_candidates"
+        return b, added, report, objs
     anchors = []
     for n in split:
         for t in added[n]["tracks"]:
@@ -638,31 +669,40 @@ def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, sta
     if not anchors:
         anchors = [((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)]
 
-    def dist(v):
+    def dist(c):
+        v = c["via"]
         return min((v.x - ax) ** 2 + (v.y - ay) ** 2 for ax, ay in anchors)
 
-    nearby = sorted(foreign, key=dist)[:8]
-    log = []
+    nearby = [c["via"] for c in sorted(cands, key=dist)[:8]]
     best_b, best_added, best_objs, best_score = b, added, objs, _score(before, added, nets)
+    kept_any = False
+    budget_hit = False
     for k in range(1, min(int(stack_n), len(nearby)) + 1):
         if R.out_of_budget():
+            budget_hit = True
             break
         for combo in combinations(nearby, k):
             if R.out_of_budget():
+                budget_hit = True
                 break
             combo_nets = list(dict.fromkeys(v.net for v in combo if v.net))
             if not combo_nets:
                 continue
+            # Already-ripped vias are absent from `ripped`; dropping them is a no-op. Foreign ones are dropped here.
             stubs = [s for v in combo for s in _via_region_tracks(ripped, v, box)]
             drop = list(combo) + stubs
             base = R.edited(ripped, drop=drop)
             whole = [n for n in nets if before[n] <= 1]
-            targets = [n for n in nets if before[n] > 1]
-            foreign_n = [n for n in combo_nets if n not in nets]
-            # Try restoring foreign via nets first, then the opposite (target claims the alley, vias rehome around).
+            targets = [n for n in requested if before.get(n, 1) > 1] or [n for n in nets if before[n] > 1]
+            foreign_n = [n for n in combo_nets if n not in requested]
             sequences = [whole + foreign_n + targets, whole + targets + foreign_n]
+            trial_note = {"moved_vias": [{"net": v.net, "at": [round(v.x, 4), round(v.y, 4)]} for v in combo],
+                          "outcome": "no_improvement"}
+            improved = False
             for seq in sequences:
                 if R.out_of_budget():
+                    trial_note["outcome"] = "timeout"
+                    budget_hit = True
                     break
                 trial_added: dict = {}
                 ok = True
@@ -670,13 +710,16 @@ def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, sta
                 for n in seq:
                     if R.out_of_budget():
                         ok = False
+                        trial_note["outcome"] = "timeout"
+                        budget_hit = True
                         break
-                    # Always search the full net: a window clipped to the region would miss pads just outside it.
                     resn = R.connect(cfg, tb, n, window=scope(n) if n in nets else None, max_paths=8)
                     tracks, vias = list(resn["tracks"]), list(resn["vias"])
                     vias, dropped = _drop_vias_on_pads(ripped, n, vias)
                     if dropped:
                         ok = False
+                        trial_note["outcome"] = "via_on_foreign_pad"
+                        trial_note["pad"] = dropped
                         break
                     tb = R.edited(tb, add_tracks=tracks, add_vias=vias)
                     after = R.islands_in(cfg, tb, n, scope(n) if n in nets else None)
@@ -685,22 +728,38 @@ def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, sta
                     continue
                 if any(trial_added[n]["islands_after"] > 1
                        for n in seq if before.get(n, 1) <= 1 or n in combo_nets):
+                    trial_note["outcome"] = "regression"
                     continue
-                if not any(trial_added[n]["islands_after"] < added[n]["islands_after"] for n in split):
+                if not any(trial_added[n]["islands_after"] < added[n]["islands_after"]
+                           for n in split if n in trial_added):
                     continue
-                req_score = _score(before, trial_added, nets)
+                req_score = _score(before, trial_added, [n for n in nets if n in trial_added])
                 if req_score >= best_score:
                     continue
-                merged = {n: trial_added[n] for n in nets}
-                for n in combo_nets:
-                    if n not in merged:
-                        merged[n] = trial_added[n]
-                best_b, best_added, best_objs, best_score = tb, merged, list(objs) + drop, req_score
-                log.append({"moved_vias": [{"net": v.net, "at": [round(v.x, 4), round(v.y, 4)]} for v in combo],
-                            "islands_after": {n: trial_added[n]["islands_after"] for n in nets},
-                            "kept": True})
-                break  # this combo already improved the score; next combo
-    return best_b, best_added, log, best_objs
+                merged = {n: dict(added[n]) for n in nets}
+                for n, row in trial_added.items():
+                    merged[n] = row
+                best_b, best_added, best_objs, best_score = tb, merged, list(objs) + [
+                    d for d in drop if d not in objs], req_score
+                trial_note = {**trial_note, "outcome": "kept",
+                              "islands_after": {n: trial_added[n]["islands_after"] for n in trial_added}}
+                report["kept"].append(trial_note)
+                kept_any = True
+                improved = True
+                break
+            report["tried"].append(trial_note)
+            if improved:
+                break
+    if kept_any:
+        report["reason"] = "kept"
+        return best_b, best_added, report, best_objs
+    if budget_hit and not report["tried"]:
+        report["reason"] = "budget"
+    elif not report["tried"]:
+        report["reason"] = "no_candidates"
+    else:
+        report["reason"] = report["tried"][-1].get("outcome") or "no_improvement"
+    return b, added, report, objs
 
 
 def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | None = None, rip_fanout: bool = False,
@@ -808,6 +867,41 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     failed_first: list[str] = []
     rcfg_local = cfg.get("reroute") or {}
     stack_n = int(rcfg_local.get("via_stack", 3) if via_stack is None else via_stack)
+    requested = list(rep.get("nets_requested") or nets)
+    stack_report = {"candidates": [], "tried": [], "kept": [], "reason": "via_stack_disabled" if not stack_n else None}
+    added0 = {n: {"tracks": [], "vias": [], "islands_after": after_rip[n], "seeded": bool(seeds.get(n))}
+              for n in nets}
+    if stack_n and any(added0[n]["islands_after"] > 1 for n in requested):
+        parent = R.current_budget()
+        share = float(rcfg_local.get("via_stack_share", 0.4))
+        if parent is not None and share > 0:
+            left_s = max(0.1, getattr(parent, "seconds", 60.0) * share)
+            left_e = max(1, int(parent.max_expand * share))
+            per = getattr(parent, "per_search", None)
+            with R.budget_scope(left_s, left_e, per) as child:
+                b_s, added_s, stack_report, objs = _via_stack_replan(
+                    cfg, ripped, ripped, added0, before, nets, box, scope, objs, stack_n,
+                    lambda n: is_protected_net(cfg, board, n), requested=requested)
+            # The nested scope does not charge the parent. Credit its expansions and keep the
+            # remaining share of max_expand for the main replan; the parent deadline already
+            # includes the wall clock spent here.
+            parent.expanded += getattr(child, "expanded", 0)
+            parent.max_expand = max(parent.expanded + 1, int(parent.max_expand * (1.0 - share)))
+            if stack_report.get("reason") == "kept":
+                ripped, added0 = b_s, added_s
+                after_rip = {n: added0[n]["islands_after"] if n in added0 else after_rip[n] for n in nets}
+                best = {"score": _score(before, added0, nets), "board": ripped, "added": added0,
+                        "pruned": [], "seed_events": [], "round": 0, "split": [n for n in nets
+                                                                               if added0[n]["islands_after"] > 1]}
+        else:
+            b_s, added_s, stack_report, objs = _via_stack_replan(
+                cfg, ripped, ripped, added0, before, nets, box, scope, objs, stack_n,
+                lambda n: is_protected_net(cfg, board, n), requested=requested)
+            if stack_report.get("reason") == "kept":
+                ripped, added0 = b_s, added_s
+                best = {"score": _score(before, added0, nets), "board": ripped, "added": added0,
+                        "pruned": [], "seed_events": [], "round": 0, "split": [n for n in nets
+                                                                               if added0[n]["islands_after"] > 1]}
     for rnd in range(max(1, rounds)):
         if rnd and R.out_of_budget():
             break
@@ -877,17 +971,23 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
         # Failed previously-whole nets stay at the front of the next round.
         failed_first = [n for n in split if before[n] <= 1] + [n for n in split if before[n] > 1]
     b, added = best["board"], best["added"]
-    stack_log: list[dict] = []
-    if stack_n and any(added[n]["islands_after"] > 1 for n in nets) and not R.out_of_budget():
-        b, added, stack_log, objs = _via_stack_replan(
+    if stack_n and any(added[n]["islands_after"] > 1 for n in requested) and not R.out_of_budget():
+        b, added, end_rep, objs = _via_stack_replan(
             cfg, ripped, b, added, before, nets, box, scope, objs, stack_n,
-            lambda n: is_power_net(cfg, board, n))
-        if stack_log:
-            seed_notes.extend(stack_log)
+            lambda n: is_protected_net(cfg, board, n), requested=requested)
+        # Merge end-of-replan attempts into the first-pass report.
+        if end_rep.get("candidates") and not stack_report.get("candidates"):
+            stack_report["candidates"] = end_rep["candidates"]
+        stack_report["tried"] = list(stack_report.get("tried") or []) + list(end_rep.get("tried") or [])
+        stack_report["kept"] = list(stack_report.get("kept") or []) + list(end_rep.get("kept") or [])
+        if end_rep.get("reason") == "kept":
+            stack_report["reason"] = "kept"
+        elif not stack_report.get("reason") or stack_report["reason"] in (None, "no_improvement", "no_candidates"):
+            stack_report["reason"] = end_rep.get("reason") or stack_report.get("reason")
     plan = {"moves": [], "drop": [R.describe_obj(o) for o in objs],
             "add_tracks": [t for row in added.values() for t in row["tracks"]],
             "add_vias": [v for row in added.values() for v in row["vias"]]}
-    rep["via_stack"] = stack_log
+    rep["via_stack"] = stack_report
 
     # Still split: in-band part moves from why-blocked, inside the same transaction.
     owner_q: list[str] = []
@@ -1091,10 +1191,25 @@ def format_text(rep: dict, res: dict | None = None) -> str:
         for n in rs.get("seed_notes") or []:
             if isinstance(n, dict) and n.get("reason"):
                 lines.append(f"  seed note: {n.get('ref')}.{n.get('pin')} {n.get('net')} {n['reason']}")
-    for n in rep.get("via_stack") or []:
-        if isinstance(n, dict) and n.get("moved_vias"):
-            mv = ", ".join(f"{v['net']}@{v['at']}" for v in n["moved_vias"])
-            lines.append(f"  via-stack: moved {mv}")
+    vs = rep.get("via_stack")
+    if isinstance(vs, dict):
+        n_c = len(vs.get("candidates") or [])
+        n_t = len(vs.get("tried") or [])
+        kept = vs.get("kept") or []
+        if kept:
+            mv = "; ".join(", ".join(f"{v['net']}@{v['at']}" for v in k.get("moved_vias") or []) for k in kept)
+            lines.append(f"  via-stack: {n_c} candidate(s), {n_t} tried, kept {mv}")
+        else:
+            lines.append(f"  via-stack: {n_c} candidate(s), {n_t} tried, none kept"
+                         + (f" ({vs.get('reason')})" if vs.get("reason") else ""))
+        if vs.get("candidates") and not kept:
+            sites = ", ".join(f"{c['net']}@{c['at']}" for c in vs["candidates"][:8])
+            lines.append(f"  via-stack sites: {sites}")
+    elif isinstance(vs, list):
+        for n in vs:
+            if isinstance(n, dict) and n.get("moved_vias"):
+                mv = ", ".join(f"{v['net']}@{v['at']}" for v in n["moved_vias"])
+                lines.append(f"  via-stack: moved {mv}")
     lines.append(f"  islands per net (before -> after rip -> after replan), best of round {rep.get('round')}:")
     for p in rep["per_net"]:
         per_layer = ", ".join(f"{k} {v}" for k, v in (p.get("layer_mm") or {}).items())

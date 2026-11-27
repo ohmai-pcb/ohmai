@@ -638,7 +638,40 @@ def test_via_stack_rehomes_foreign_via_to_open_target(tmp_path):
     by_on = {p["net"]: p for p in on["per_net"]}
     assert by_off["TGT"]["islands_after"] > 1
     assert by_on["TGT"]["islands_after"] <= 1, (on.get("via_stack"), reroute.format_text(on))
-    assert on.get("via_stack") and on["via_stack"][0]["moved_vias"][0]["net"] == "ACP"
+    vs = on.get("via_stack") or {}
+    kept = vs.get("kept") if isinstance(vs, dict) else vs
+    assert kept and kept[0]["moved_vias"][0]["net"] == "ACP", vs
+    assert vs.get("candidates") and vs.get("reason") == "kept"
     assert "ACP" in reroute.format_text(on)
     # Nothing is committed in these dry plans; status may be connected/improved.
     assert on["status"] in ("connected", "improved")
+
+
+def test_via_stack_report_is_present_when_empty(tmp_path):
+    """via-stack always reports candidates/reason, even when it does not run or finds nothing."""
+    pcb = _walls_board(tmp_path)
+    cfg = _cfg(tmp_path, pcb, layer_rules=SIG_ON_F)
+    off = reroute.reroute_region(cfg, "108,105,112,115", ["SIG", "W1", "W2"], moves=False, via_stack=0)
+    vs = off["via_stack"]
+    assert vs["reason"] == "via_stack_disabled" and vs["candidates"] == [] and vs["kept"] == []
+    assert "via-stack:" in reroute.format_text(off)
+
+
+def test_via_stack_sees_already_ripped_nontarget_vias(tmp_path):
+    """A via ripped with a companion net (not the target) is a via-stack candidate, not 'foreign'."""
+    fps = [_pad("Ta", 104, 110, "TGT", size=(0.4, 0.4)), _pad("Tb", 116, 110, "TGT", size=(0.4, 0.4)),
+           _pad("Aa", 109, 104, "ACP", size=(0.4, 0.4)), _pad("Ab", 109, 116, "ACP", size=(0.4, 0.4))]
+    vias = [(110, 110, "ACP")]
+    tracks = [("ACP", (109, 104), (109, 109.2), "F.Cu"), ("ACP", (109, 110.8), (109, 116), "F.Cu"),
+              ("ACP", (109, 109.2), (110, 110), "F.Cu"), ("ACP", (109, 110.8), (110, 110), "F.Cu"),
+              ("FENCE", (110, 100), (110, 109.6), "F.Cu"),
+              ("FENCE", (110, 110.4), (110, 120), "F.Cu")]
+    pcb = tmp_path / "stack2.kicad_pcb"
+    pcb.write_text(F.board(fps, vias=vias, tracks=tracks))
+    board = L.load(pcb)
+    box = (108.0, 108.0, 112.0, 112.0)
+    # Pretend ACP's via was already ripped (fanout) and TGT is the only requested net.
+    acp_via = next(v for v in board.vias if v.net == "ACP")
+    ripped = __import__("ohmai.layout.rehome", fromlist=["edited"]).edited(board, drop=[acp_via])
+    cands = reroute._stack_candidates(ripped, [acp_via], box, ["TGT"], ["TGT", "ACP"], lambda n: False)
+    assert any(c["net"] == "ACP" and c["source"] == "ripped" for c in cands), cands

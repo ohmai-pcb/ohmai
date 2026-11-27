@@ -97,6 +97,11 @@ Historical internal project names are anonymized aliases, not public repositorie
 - Layers named in `planes:` (for example GND=In1.Cu) are hard-forbidden for
   signal routing in handroute, reroute-region, rehome and why-blocked. A plane's
   own net may still use its layer.
+- via-stack runs first with a reserved share of the time and expansion budget
+  (`reroute.via_stack_share`, default 0.4) so a long replan cannot spend the
+  whole budget before it. Already-ripped vias of non-target (fanout) nets are
+  movable candidates. The report always lists candidates, attempts and a reason
+  when nothing was kept.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

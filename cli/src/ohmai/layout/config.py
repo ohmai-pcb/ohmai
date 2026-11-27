@@ -66,7 +66,8 @@ DEFAULTS: dict = {
                 "protected_nets": [],          # extra regexes that --rip-fanout must never rip
                 "protected_names": [           # switching / gate-drive / REGN even when class is Default
                     r"(^|[^A-Za-z])(SW[0-9]*_NODE|HIDRV[0-9]*|LODRV[0-9]*|REGN)([^A-Za-z]|$)"],
-                "via_stack": 3},               # max foreign vias moved jointly to free a still-split net (0 = off)
+                "via_stack": 3,                # max foreign vias moved jointly to free a still-split net (0 = off)
+                "via_stack_share": 0.4},       # fraction of the time/expansion budget reserved to run via-stack first
     # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every
     # move becomes an owner question. In-band moves are applied with native DRC and logged as D-entries.
     "autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "require_decision_log": True,
@@ -179,6 +180,9 @@ def _check_budgets(cfg: dict) -> None:
     vs = rr.get("via_stack", 3)
     if isinstance(vs, bool) or not isinstance(vs, (int, float)) or vs < 0 or vs > 6:
         raise ConfigError(f"layout.reroute.via_stack: expected 0..6, got {vs!r}")
+    sh = rr.get("via_stack_share", 0.4)
+    if isinstance(sh, bool) or not isinstance(sh, (int, float)) or not 0 <= float(sh) < 1:
+        raise ConfigError(f"layout.reroute.via_stack_share: expected 0..1, got {sh!r}")
     for key in ("power_classes", "power_nets", "protected_nets", "protected_names"):
         if not isinstance(rr.get(key, []), list) or not all(isinstance(x, str) for x in rr.get(key, [])):
             raise ConfigError(f"layout.reroute.{key}: expected a list of strings")
