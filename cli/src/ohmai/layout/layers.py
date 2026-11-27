@@ -42,17 +42,43 @@ def board_copper(path) -> list[str]:
     return sorted(names, key=_order)
 
 
-def routing_layers(cfg: dict, board_path=None) -> list[str]:
-    """Layers the router and the flood fill may use."""
+def routing_layers(cfg: dict, board_path=None, net: str | None = None) -> list[str]:
+    """Layers the router and the flood fill may use.
+
+    Layers named in `planes:` (for example GND=In1.Cu) are hard-forbidden for every net except
+    the plane's own net, so signal routing cannot hop on a plane layer.
+    """
     explicit = cfg.get("_signal_layers_explicit", True)
     if explicit and cfg.get("signal_layers"):
-        return list(cfg["signal_layers"])
-    path = board_path or cfg.get("board")
-    names = board_copper(path) if path else []
-    copper = cfg.get("copper")
-    if copper:
-        names = [n for n in names if n in copper]
-    return names or list(cfg.get("signal_layers") or OUTER)
+        names = list(cfg["signal_layers"])
+    else:
+        path = board_path or cfg.get("board")
+        names = board_copper(path) if path else []
+        copper = cfg.get("copper")
+        if copper:
+            names = [n for n in names if n in copper]
+        names = names or list(cfg.get("signal_layers") or OUTER)
+    banned = plane_forbidden_layers(cfg, net)
+    if banned:
+        names = [n for n in names if n not in banned]
+    return names
+
+
+def plane_forbidden_layers(cfg: dict, net: str | None = None) -> set[str]:
+    """Inner plane layers (`planes:` values) that `net` must not be routed on.
+
+    When `net` is omitted, every plane layer is returned (used as a hard obstacle for unknown nets).
+    A plane's own net may still use its layer.
+    """
+    planes = cfg.get("planes") or {}
+    out = set()
+    for n, ly in planes.items():
+        if not isinstance(ly, str) or ly in OUTER:
+            continue
+        if net is not None and n == net:
+            continue
+        out.add(ly)
+    return out
 
 
 def plane_layers(cfg: dict) -> set[str]:
@@ -102,6 +128,14 @@ def rule_obstacles(cfg: dict, board, net: str, layers: list[str], g, start_oid: 
         ob = O.Obstacle(start_oid, "layer_rule", net=None, geom={"rule": "no_inner"})
         for li, name in enumerate(layers):
             if name not in OUTER:
+                ob.masks.append((li, *full))
+        if ob.masks:
+            out.append(ob)
+    banned = plane_forbidden_layers(cfg, net)
+    if banned:
+        ob = O.Obstacle(start_oid + 50, "layer_rule", net=None, geom={"rule": "plane"})
+        for li, name in enumerate(layers):
+            if name in banned:
                 ob.masks.append((li, *full))
         if ob.masks:
             out.append(ob)

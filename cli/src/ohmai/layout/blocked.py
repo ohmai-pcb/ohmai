@@ -144,7 +144,7 @@ class Scene:
         self.rules = rules = cfg.get("rules_resolved") or {}
         from . import layers as layers_mod
 
-        self.layers = layers_mod.routing_layers(cfg)
+        self.layers = layers_mod.routing_layers(cfg, net=net)
         self.layer_idxs = list(range(len(self.layers)))
         self.fresh_tracks, self.fresh_vias = list(fresh_tracks), list(fresh_vias)
         hr = cfg.get("handroute") or {}

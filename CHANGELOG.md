@@ -94,6 +94,9 @@ Historical internal project names are anonymized aliases, not public repositorie
   `--ripup` still rips it and warns. `--rip-fanout-power` does not override
   that. Analog rails such as VDDA stay unprotected unless they appear on one
   of those lists (or are a pour).
+- Layers named in `planes:` (for example GND=In1.Cu) are hard-forbidden for
+  signal routing in handroute, reroute-region, rehome and why-blocked. A plane's
+  own net may still use its layer.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

@@ -100,6 +100,27 @@ def test_routing_layers_follow_board_and_inner_cost_is_equal(tmp_path):
     assert LY.routing_layers({**cfg, "_signal_layers_explicit": True}) == ["F.Cu", "B.Cu"]
 
 
+def test_plane_layers_are_hard_forbidden_for_signal_routing(tmp_path):
+    """A plane layer (GND=In1.Cu) must not carry signal copper, even when the outer layers are blocked."""
+    fps = [_pad("A", 104, 110, "SIG", size=(0.4, 0.4)), _pad("B", 116, 110, "SIG", size=(0.4, 0.4))]
+    # Solid F and B walls; the only hop would have been In1.
+    tracks = [("WALL", (110, 100), (110, 120), "F.Cu"), ("WALL", (110, 100), (110, 120), "B.Cu")]
+    pcb = tmp_path / "plane.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=tracks, inner=1))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "In1.Cu", "B.Cu"])
+    cfg["_signal_layers_explicit"] = False
+    cfg["planes"] = {"GND": "In1.Cu"}
+    assert "In1.Cu" not in LY.routing_layers(cfg, net="SIG")
+    assert "In1.Cu" in LY.routing_layers(cfg, net="GND")
+    # Obstacles block the whole plane layer for a signal even if the layer list still names it.
+    from ohmai.layout import rehome as R
+    with R.budget_scope(8, 2_000_000, 400_000):
+        res = R.connect(cfg, L.load(pcb), "SIG", max_paths=4)
+    layers = {t["layer"] for t in res["tracks"]}
+    assert "In1.Cu" not in layers, (res, layers)
+    assert not res["ok"] or "In1.Cu" not in layers
+
+
 def test_layer_rules_validated(tmp_path):
     (tmp_path / "hardware").mkdir()
     proj = Project(tmp_path, {"hardware": {"pcb": "hardware/t.kicad_pcb"}})

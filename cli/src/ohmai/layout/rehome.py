@@ -165,7 +165,7 @@ def islands_in(cfg: dict, board, net: str, window=None) -> int:
     from . import layers as layers_mod
     from . import steps as S
 
-    items = S._handroute_copper_items(board, net, layers_mod.routing_layers(cfg))
+    items = S._handroute_copper_items(board, net, layers_mod.routing_layers(cfg, net=net))
     if window is not None:
         wb = box(*window)
         items = [it for it in items if any(sh.intersects(wb) for sh in it[1].values())]
