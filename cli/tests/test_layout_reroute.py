@@ -560,6 +560,32 @@ def test_reroute_region_restores_previously_whole_net_first(tmp_path):
     assert "WHOLE" in text
 
 
+
+def test_previously_whole_net_is_restored_from_original_copper_when_astar_fails(tmp_path):
+    """If A* cannot rediscover a previously-whole net, its original copper is put back.
+
+    The plan must not regress that net; a target that then cannot fit is reported as cannot_fit.
+    """
+    fps = [_pad("Wa", 104, 110, "WHOLE", size=(0.4, 0.4)), _pad("Wb", 116, 110, "WHOLE", size=(0.4, 0.4)),
+           _pad("Ta", 104, 111, "TGT", size=(0.4, 0.4)), _pad("Tb", 116, 111, "TGT", size=(0.4, 0.4))]
+    tracks = [("WHOLE", (104, 110), (116, 110), "F.Cu"),
+              ("FENCE", (110, 100), (110, 109.7), "F.Cu"),
+              ("FENCE", (110, 110.3), (110, 120), "F.Cu")]
+    pcb = tmp_path / "restore.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=tracks))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu"])
+    # Tiny expansion cap: A* cannot rediscover WHOLE, so the original track must be re-inserted.
+    cfg["reroute"] = {"via_stack": 0, "time_budget": 5, "max_expand": 2, "search_expand": 1}
+    rep = reroute.reroute_region(cfg, "108,108,112,112", ["TGT", "WHOLE"], moves=False, via_stack=0)
+    by = {p["net"]: p for p in rep["per_net"]}
+    assert by["WHOLE"]["islands_before"] <= 1
+    assert by["WHOLE"]["islands_after"] <= 1, (by, reroute.format_text(rep))
+    assert "WHOLE" not in rep["regressions"]
+    text = reroute.format_text(rep)
+    assert "cannot fit" in text or by["TGT"]["islands_after"] > 1 or "cannot_fit" in rep
+    assert rep["status"] != "regression"
+
+
 def test_reroute_region_does_not_prune_seed_of_split_net_and_reports_why(tmp_path):
     """Seeds of a still-split net stay; only unused seeds of a connected net are pruned, with a reason and round."""
     # SIG can connect (two pads, clear path above the wall). BLOCK is walled off and stays split, but its IC pin

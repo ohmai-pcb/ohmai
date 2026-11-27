@@ -102,6 +102,11 @@ Historical internal project names are anonymized aliases, not public repositorie
   whole budget before it. Already-ripped vias of non-target (fanout) nets are
   movable candidates. The report always lists candidates, attempts and a reason
   when nothing was kept.
+- Previously-whole nets ripped in a region are restored before the target is
+  routed: A* first, then a guaranteed fallback that re-inserts their original
+  copper. A plan that would leave a previously-whole net worse is clamped back;
+  if the target cannot fit with those nets intact, the report says so
+  (`cannot_fit`) instead of returning a regression.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

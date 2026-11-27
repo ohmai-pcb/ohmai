@@ -513,6 +513,32 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
 
 
 
+
+def _objs_as_dicts(objs, net=None) -> tuple[list[dict], list[dict]]:
+    """Ripped board objects as fresh track/via dicts, optionally for one net."""
+    tracks, vias = [], []
+    for o in objs:
+        if net is not None and o.net != net:
+            continue
+        d = R.describe_obj(o)
+        if d["kind"] == "track":
+            tracks.append({"net": d["net"], "layer": d["layer"], "x0": d["from"][0], "y0": d["from"][1],
+                           "x1": d["to"][0], "y1": d["to"][1], "width": d["width"]})
+        else:
+            vias.append({"net": d["net"], "x": d["at"][0], "y": d["at"][1],
+                         "size": d.get("size") or d.get("diameter") or 0.45, "drill": d.get("drill") or 0.2})
+    return tracks, vias
+
+
+def _insert_original(b, objs, net):
+    """Re-insert the net's ripped copper. The original geometry is always a valid restore on the
+    ripped board when no later copper has been placed on top of it."""
+    t, v = _objs_as_dicts(objs, net)
+    if not t and not v:
+        return b, t, v
+    return R.edited(b, add_tracks=t, add_vias=v), t, v
+
+
 def _score(before: dict, added: dict, seq: list[str]) -> tuple:
     """Prefer plans that do not regress a previously-whole net, then fewer islands, then less copper."""
     whole_reg = sum(1 for n in seq if before.get(n, 1) <= 1 and added[n]["islands_after"] > 1)
@@ -762,6 +788,49 @@ def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, sta
     return b, added, report, objs
 
 
+
+def _clamp_whole_nets(cfg, ripped, b, added, before, nets, objs, scope):
+    """Never keep a plan that leaves a previously-whole net worse.
+
+    Re-insert that net's original copper (always legal on the ripped board) and drop any
+    later copper that only existed in a regressing plan. Targets that then stay split are
+    reported as cannot_fit.
+    """
+    cannot = []
+    if not any(before[n] <= 1 and added[n]["islands_after"] > 1 for n in nets):
+        # Still record targets that stayed split while wholes are intact.
+        cannot = [n for n in nets if before[n] > 1 and added[n]["islands_after"] > 1]
+        return b, added, cannot
+    # Rebuild from the ripped board: restore every previously-whole net from original copper,
+    # then keep added copper of other nets only when it does not re-split a whole net.
+    add_t, add_v = [], []
+    new_added = {}
+    tb = ripped
+    for n in [n for n in nets if before[n] <= 1]:
+        tb, ot, ov = _insert_original(tb, objs, n)
+        add_t += ot
+        add_v += ov
+        new_added[n] = {"tracks": ot, "vias": ov, "islands_after": R.islands_in(cfg, tb, n, scope(n)),
+                        "seeded": False, "restored_original": True}
+    for n in [n for n in nets if before[n] > 1]:
+        # Try the planned target copper; drop it if it would regress a whole net.
+        trial = R.edited(tb, add_tracks=added[n]["tracks"], add_vias=added[n]["vias"])
+        if any(R.islands_in(cfg, trial, w, scope(w)) > 1 for w in nets if before[w] <= 1):
+            new_added[n] = {"tracks": [], "vias": [], "islands_after": R.islands_in(cfg, tb, n, scope(n)),
+                            "seeded": added[n].get("seeded"), "dropped_to_keep_wholes": True}
+            cannot.append(n)
+        else:
+            tb = trial
+            new_added[n] = {**added[n], "islands_after": R.islands_in(cfg, tb, n, scope(n))}
+            if new_added[n]["islands_after"] > 1:
+                cannot.append(n)
+    # Include any extra nets via-stack added (not in `nets`? they're in added keys)
+    for n, row in added.items():
+        if n not in new_added:
+            new_added[n] = row
+    return tb, new_added, cannot
+
+
 def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | None = None, rip_fanout: bool = False,
                     rip_fanout_power: bool = False, moves: bool = True, rounds: int | None = None,
                     via_stack: int | None = None) -> dict:
@@ -929,7 +998,17 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
                 if r_["ok"]:
                     break
             tracks, vias = list(res["tracks"]), list(res["vias"])
-            if res["seeded"]:
+            restored = False
+            if before[net] <= 1:
+                b_try = R.edited(b, add_tracks=tracks, add_vias=vias)
+                n_try = R.islands_in(cfg, b_try, net, scope(net))
+                if n_try > 1:
+                    b_orig, ot, ov = _insert_original(b, objs, net)
+                    n_orig = R.islands_in(cfg, b_orig, net, scope(net))
+                    if n_orig <= 1:
+                        tracks, vias, res = ot, ov, {**res, "ok": True, "islands_after": n_orig, "seeded": False}
+                        restored = True
+            if res["seeded"] and not restored:
                 # Keep only unused seeds of a *connected* net. Never prune a seed while the net is still split.
                 keep_t, keep_v = list(st), list(sv)
                 b_full = R.edited(b, add_tracks=keep_t + tracks, add_vias=keep_v + vias)
@@ -971,6 +1050,8 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
         # Failed previously-whole nets stay at the front of the next round.
         failed_first = [n for n in split if before[n] <= 1] + [n for n in split if before[n] > 1]
     b, added = best["board"], best["added"]
+    b, added, cannot_fit = _clamp_whole_nets(cfg, ripped, b, added, before, nets, objs, scope)
+    rep["cannot_fit"] = cannot_fit
     if stack_n and any(added[n]["islands_after"] > 1 for n in requested) and not R.out_of_budget():
         b, added, end_rep, objs = _via_stack_replan(
             cfg, ripped, b, added, before, nets, box, scope, objs, stack_n,
@@ -984,6 +1065,8 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
             stack_report["reason"] = "kept"
         elif not stack_report.get("reason") or stack_report["reason"] in (None, "no_improvement", "no_candidates"):
             stack_report["reason"] = end_rep.get("reason") or stack_report.get("reason")
+        b, added, cannot_fit = _clamp_whole_nets(cfg, ripped, b, added, before, nets, objs, scope)
+        rep["cannot_fit"] = cannot_fit
     plan = {"moves": [], "drop": [R.describe_obj(o) for o in objs],
             "add_tracks": [t for row in added.values() for t in row["tracks"]],
             "add_vias": [v for row in added.values() for v in row["vias"]]}
@@ -1233,6 +1316,8 @@ def format_text(rep: dict, res: dict | None = None) -> str:
                      + ("" if sp["in_band_move"] else "; no in-band part move"))
     for q in rep.get("owner_questions") or []:
         lines.append(f"  owner question: {q}")
+    if rep.get("cannot_fit"):
+        lines.append("  cannot fit with previously-whole nets intact: " + ", ".join(rep["cannot_fit"]))
     lines.append(f"  status: {rep['status']}")
     if res is not None:
         if res.get("operations"):
