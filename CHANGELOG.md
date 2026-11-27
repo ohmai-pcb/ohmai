@@ -107,6 +107,9 @@ Historical internal project names are anonymized aliases, not public repositorie
   copper. A plan that would leave a previously-whole net worse is clamped back;
   if the target cannot fit with those nets intact, the report says so
   (`cannot_fit`) instead of returning a regression.
+- Region routing is substantially faster: path search is bidirectional A*, and
+  a coarse (2x) corridor is tried before a full-resolution search so failed
+  and long routes expand far fewer cells.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

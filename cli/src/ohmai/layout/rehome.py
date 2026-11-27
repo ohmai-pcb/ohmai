@@ -200,14 +200,62 @@ def find_path(sc, start, goal, *, free=None, viaok=None, budget=None):
     kw = {"max_expand": per_search, "budget": budget}
     planes = [i for i, n in enumerate(sc.layers) if n in layers_mod.plane_layers(sc.cfg)]
 
-    def run(fr, pn, cap):
-        p = grid_mod.astar(fr, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, pen=pn,
-                           **{**kw, "max_expand": cap})
+    def run(fr, pn, cap, fn=None):
+        fn = fn or grid_mod.astar_bidir
+        p = fn(fr, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, pen=pn,
+               **{**kw, "max_expand": cap})
         if p and planes and layers_mod.run_violations(sc.cfg, sc.layers, grid_mod.simplify(p, g.xy)):
             nop = {li: (np.zeros_like(a) if li in planes else a) for li, a in fr.items()}
-            p = grid_mod.astar(nop, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, pen=pn,
-                               **{**kw, "max_expand": cap})
+            p = fn(nop, viaok, starts, goals, sc.layer_idxs, cost, g.res, via_cost, pitch, pen=pn,
+                   **{**kw, "max_expand": cap})
         return p
+
+    def corridor(fr, pn, cap):
+        """Coarse (2x) search, then a fine search in a dilated corridor around that path."""
+        factor = 2
+        ny, nx = viaok.shape
+        if ny < 40 or nx < 40:
+            return None
+        cy, cx = ny // factor, nx // factor
+        if cy < 8 or cx < 8:
+            return None
+
+        def down(a):
+            b = a[:cy * factor, :cx * factor].reshape(cy, factor, cx, factor)
+            return b.all(axis=(1, 3))
+
+        cfr = {li: down(a) for li, a in fr.items()}
+        # Map start/goal cells onto the coarse grid; skip if a terminal sits only in a mixed block.
+        def cmap(cells):
+            out = set()
+            for l_, y, x in cells:
+                yy, xx = y // factor, x // factor
+                if yy < cy and xx < cx and cfr[l_][yy, xx]:
+                    out.add((l_, yy, xx))
+            return out
+        cs, cg = cmap(starts), cmap(goals)
+        if not cs or not cg:
+            return None
+        cpen = None
+        if pn is not None:
+            cpen = {li: pn[li][:cy * factor, :cx * factor].reshape(cy, factor, cx, factor).max(axis=(1, 3))
+                    for li in pn}
+        cvia = down(viaok)
+        coarse = grid_mod.astar_bidir(cfr, cvia, cs, cg, sc.layer_idxs, cost, g.res * factor, via_cost,
+                                      max(1.0, pitch / factor), pen=cpen,
+                                      **{**kw, "max_expand": max(1, cap // 8)})
+        if not coarse or (budget is not None and budget.reason):
+            return None
+        band = 4  # fine cells of slack around the coarse path
+        mask = np.zeros((ny, nx), dtype=bool)
+        for _l, y, x in coarse:
+            y0, x0 = y * factor, x * factor
+            mask[max(0, y0 - band):min(ny, y0 + factor + band),
+                 max(0, x0 - band):min(nx, x0 + factor + band)] = True
+        sub = {li: (a & mask) for li, a in fr.items()}
+        if not any(sub[c[0]][c[1], c[2]] for c in starts) or not any(sub[c[0]][c[1], c[2]] for c in goals):
+            return None
+        return run(sub, pn, cap)
 
     # Cheap layers first: only the cheapest layers and no penalised (costed-rule) cells. Costed layers and regions
     # are searched only when that finds no path, so a costed area never floods the open set of an easy route.
@@ -224,6 +272,11 @@ def find_path(sc, start, goal, *, free=None, viaok=None, budget=None):
                 return path
             if budget is not None and budget.reason:
                 return None
+    path = corridor(free, pen, per_search)
+    if path:
+        return path
+    if budget is not None and budget.reason:
+        return None
     return run(free, pen, per_search)
 
 
