@@ -120,6 +120,9 @@ Historical internal project names are anonymized aliases, not public repositorie
   a drop that names copper the same plan adds (a via moved twice) cancels that
   add, refs that match nothing are dropped and reported, and `apply_plan`
   refuses any stale ref before a change list is written.
+- `layout reroute-region` emits its change list as the exact difference between the board and the planned
+  final board (restored-identical copper cancels), and reports island regressions on foreign nets the plan
+  touches (`foreign_regressions`).
 - `footprint.move` takes an optional `rotation` (absolute degrees or `r90` /
   `r180` / `r270`). apply-changes pre-checks the rotated courtyard against
   unmoved parts and reports each move's largest pad travel against the
