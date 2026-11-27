@@ -635,11 +635,12 @@ def add_parser(sub) -> None:
     rr.add_argument("--ripup", required=True, metavar="NET[,NET..]", help="nets whose copper in the region is replanned")
     rr.add_argument("--margin", type=float, help="mm around a REF region (default: layout.yaml reroute.margin, 2.0)")
     rr.add_argument("--rip-fanout", action="store_true",
-                    help="also rip pad-to-via fanout stubs of the region's parts (non-power nets only by default; "
-                         "their nets join the replan)")
+                    help="also rip pad-to-via fanout stubs of the region's parts (protected nets are never "
+                         "included; their nets join the replan)")
     rr.add_argument("--rip-fanout-power", action="store_true",
-                    help="with --rip-fanout, also rip fanout of power nets (planes, pours, power classes, "
-                         "and layout.yaml reroute.power_nets)")
+                    help="accepted for compatibility; protected nets (planes, pours, critical/hot loops, "
+                         "locked copper, power/switching classes, reroute.protected_nets) are still never "
+                         "ripped by --rip-fanout — name them in --ripup to rip them, which warns")
     rr.add_argument("--rounds", type=int, help="replan rounds, failed nets first (default: reroute.rounds, 3)")
     rr.add_argument("--no-moves", action="store_true", help="no in-band passive moves inside the transaction")
     rr.add_argument("--time-budget", type=float, metavar="S",

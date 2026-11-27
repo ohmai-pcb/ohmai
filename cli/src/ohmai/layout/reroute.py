@@ -259,34 +259,141 @@ def _in_box(b, x, y) -> bool:
     return b[0] <= x <= b[2] and b[1] <= y <= b[3]
 
 
-def is_power_net(cfg: dict, board, net: str | None) -> bool:
-    """Plane / pour / named power class or regex: --rip-fanout leaves these alone unless --rip-fanout-power.
+# Tokens that make a non-Default net class a power / HV / switching class.
+_CLASS_TOKENS = ("POWER", "PWR", "BATT", "HV", "GND", "SW", "SWITCH", "VBUS", "VIN", "STEREO")
 
-    Name heuristics are conservative so analog rails like VDDA / VCCA are not treated as power unless they
-    are also a pour, a plane, or listed in reroute.power_nets / power_classes.
-    """
-    if not net:
+_DEFAULT_PROTECTED_NAMES = [
+    r"(^|[^A-Za-z])(SW[0-9]*_NODE|HIDRV[0-9]*|LODRV[0-9]*|REGN)([^A-Za-z]|$)",
+]
+_DEFAULT_POWER_CLASSES = ["POWER", "PWR", "BATT", "HV", "GND", "SW", "SWITCH", "VBUS", "VIN"]
+
+# Supply-name heuristic (not analog rails like VDDA / VCCA).
+_SUPPLY_NAME = re.compile(
+    r"^(GND([_/].*)?|AGND|PGND|DGND|VSS|VCC|VDD|VEE|VBUS([_/].*)?|VIN([_/].*)?|VSYS([_/].*)?"
+    r"|VBATT|V_BATT|V[0-9].*|[+]?[0-9]+V.*)$", re.I)
+
+
+def _pad_net(board, spec) -> str | None:
+    """Resolve 'U1.28' / 'C19.1' to that pad's net, or None."""
+    if not spec or "." not in str(spec):
+        return None
+    ref, _, pad = str(spec).partition(".")
+    fp = getattr(board, "footprints", {}).get(ref)
+    if fp is None:
+        return None
+    for p in fp.pads:
+        if str(p.num) == str(pad):
+            return p.net or None
+    return None
+
+
+def _class_is_protected(cname: str, tokens) -> bool:
+    if not cname or cname.upper() == "DEFAULT":
         return False
+    up = cname.upper()
+    if up in tokens:
+        return True
+    parts = re.split(r"[^A-Z0-9]+", up)
+    return any(t in tokens for t in parts if t)
+
+
+def _hot_loop_pats(cfg: dict) -> list:
+    """Regexes / exact names from hot-loop lists (escape_room inductors and skip_nets, hot_loops)."""
+    pats: list[str] = []
+    for key in ("hot_loops", "hot_loop_nets"):
+        for item in cfg.get(key) or []:
+            if isinstance(item, str):
+                pats.append("^" + re.escape(item) + "$")
+            elif isinstance(item, dict):
+                pats.extend("^" + re.escape(n) + "$" for n in (item.get("nets") or []) if n)
+                if item.get("net"):
+                    pats.append("^" + re.escape(item["net"]) + "$")
+    pl = cfg.get("placement") or {}
+    if isinstance(pl, dict):
+        for item in pl.get("hot_loops") or pl.get("hot_loop_nets") or []:
+            if isinstance(item, str):
+                pats.append("^" + re.escape(item) + "$")
+            elif isinstance(item, dict):
+                pats.extend("^" + re.escape(n) + "$" for n in (item.get("nets") or []) if n)
+    er = cfg.get("escape_room") or {}
+    if isinstance(er, dict):
+        for ind in er.get("inductors") or []:
+            if isinstance(ind, dict):
+                pats.extend("^" + re.escape(n) + "$" for n in (ind.get("nets") or []) if n)
+        for part in er.get("parts") or []:
+            if isinstance(part, dict):
+                pats.extend(part.get("skip_nets") or [])
+    return pats
+
+
+def _critical_loop_nets(cfg: dict, board) -> set[str]:
+    nets: set[str] = set()
+    loops = list(cfg.get("critical_loops") or [])
+    pl = cfg.get("placement") or {}
+    if isinstance(pl, dict):
+        loops += list(pl.get("critical_loops") or [])
+    for loop in loops:
+        if not isinstance(loop, dict):
+            continue
+        for n in loop.get("nets") or []:
+            if n:
+                nets.add(n)
+        if loop.get("net"):
+            nets.add(loop["net"])
+        for key in ("from", "to"):
+            n = _pad_net(board, loop.get(key))
+            if n:
+                nets.add(n)
+    return nets
+
+
+def protected_reason(cfg: dict, board, net: str | None) -> str | None:
+    """Why `net` is protected from --rip-fanout, or None. Explicit --ripup may still name it (and then warn)."""
+    if not net:
+        return None
     from . import escapeplan as E
     from . import grid as grid_mod
 
     rcfg = cfg.get("reroute") or {}
+    if any(re.search(p, net) for p in rcfg.get("protected_nets") or []):
+        return "protected_nets"
     if any(re.search(p, net) for p in rcfg.get("power_nets") or []):
-        return True
+        return "power_nets"
+    names = rcfg["protected_names"] if "protected_names" in rcfg else _DEFAULT_PROTECTED_NAMES
+    if any(re.search(p, net) for p in names or []):
+        return "switching_name"
     planes = cfg.get("planes") or {}
     if net in planes:
-        return True
+        return "plane"
     ep = {**E.DEFAULTS, **(cfg.get("escape_plan") or {})}
     if any(r.search(net) for r in E._pour_nets(board, cfg, ep)):
-        return True
+        return "pour"
+    if net in _critical_loop_nets(cfg, board):
+        return "critical_loop"
+    if any(re.search(p, net) for p in _hot_loop_pats(cfg) if p):
+        return "hot_loop"
+    if any(getattr(s, "locked", False) for s in board.segments if s.net == net) or any(
+            getattr(v, "locked", False) for v in board.vias if v.net == net):
+        return "locked_copper"
     rules = cfg.get("rules_resolved") or {}
     cname = grid_mod.netclass(rules.get("patterns") or [], net) if rules.get("patterns") else "Default"
-    classes = {c.upper() for c in (rcfg.get("power_classes") or ["POWER", "PWR", "BATT", "HV", "GND"])}
-    if (cname or "").upper() in classes:
-        return True
-    return bool(re.match(
-        r"^(GND([_/].*)?|AGND|PGND|DGND|VSS|VCC|VDD|VEE|VBUS([_/].*)?|VIN([_/].*)?|VSYS([_/].*)?"
-        r"|VBATT|V_BATT|V[0-9].*|[+]?[0-9]+V.*)$", net, re.I))
+    classes = rcfg["power_classes"] if "power_classes" in rcfg else _DEFAULT_POWER_CLASSES
+    tokens = {c.upper() for c in (classes or [])} | set(_CLASS_TOKENS)
+    if _class_is_protected(cname, tokens):
+        return f"netclass:{cname}"
+    if _SUPPLY_NAME.match(net):
+        return "supply_name"
+    return None
+
+
+def is_protected_net(cfg: dict, board, net: str | None) -> bool:
+    """Planes, pours, critical / hot loops, locked copper, power/switching classes, or listed names."""
+    return protected_reason(cfg, board, net) is not None
+
+
+def is_power_net(cfg: dict, board, net: str | None) -> bool:
+    """Back-compat alias: protected nets are never ripped by --rip-fanout."""
+    return is_protected_net(cfg, board, net)
 
 
 def via_hits_foreign_pad(board, x: float, y: float, size: float, net: str | None):
@@ -620,13 +727,23 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     unknown = [n for n in nets if not any(p.net == n for p in board.pads())]
     if unknown:
         raise ValueError(f"--ripup: no pad on net(s) {', '.join(unknown)}")
-    skip_power = (lambda n: is_power_net(cfg, board, n)) if (rip_fanout and not rip_fanout_power) else None
+    skip_prot = (lambda n: is_protected_net(cfg, board, n)) if rip_fanout else None
+    requested = list(nets)
+    warned = []
+    for n in requested:
+        why = protected_reason(cfg, board, n)
+        if why:
+            warned.append({"net": n, "reason": why,
+                           "text": f"--ripup names protected net {n} ({why}); ripped only because it was listed"})
     objs, nets, skipped = rip_set(board, index, nets, box, rip_fanout=rip_fanout, stub_max=stub_max,
-                                  region_refs=region_refs, skip_net=skip_power)
-    if skip_power and rip_fanout:
-        skipped = list(skipped) + [f"power fanout {p.net}" for ref in region_refs
-                                   for p in board.footprints[ref].pads if p.net and skip_power(p.net)]
-        # de-dup the note (one per net)
+                                  region_refs=region_refs, skip_net=skip_prot)
+    if skip_prot and rip_fanout:
+        extra = []
+        for ref in region_refs:
+            for p in board.footprints[ref].pads:
+                if p.net and skip_prot(p.net):
+                    extra.append(f"protected fanout {p.net} ({protected_reason(cfg, board, p.net)})")
+        skipped = list(skipped) + extra
         seen, slim = set(), []
         for x in skipped:
             if x not in seen:
@@ -634,6 +751,7 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
                 slim.append(x)
         skipped = slim
     rep["nets"] = nets
+    rep["protected_warnings"] = warned
     rep["ripped"] = {"tracks": sum(1 for o in objs if hasattr(o, "x0")),
                      "vias": sum(1 for o in objs if not hasattr(o, "x0")),
                      "items": [R.describe_obj(o) for o in objs], "kept": skipped}
@@ -940,7 +1058,9 @@ def format_text(rep: dict, res: dict | None = None) -> str:
     r = rep["region"]
     lines = [f"reroute-region {r['spec']} ({r['how']}), box {tuple(r['box'])}: nets {', '.join(rep['nets'])}",
              f"  ripped {rep['ripped']['tracks']} track(s), {rep['ripped']['vias']} via(s)"
-             + (f"; kept {len(rep['ripped']['kept'])} (arc / non-through)" if rep["ripped"]["kept"] else "")]
+             + (f"; kept {len(rep['ripped']['kept'])} (arc / non-through / protected)" if rep["ripped"]["kept"] else "")]
+    for w in rep.get("protected_warnings") or []:
+        lines.append(f"  warning: {w['text']}")
     rs = rep.get("reservations") or {}
     if rs.get("parts"):
         fb = sum(1 for r in rs.get("seeded") or [] if r.get("fallback"))

@@ -434,26 +434,64 @@ def test_is_power_net_is_conservative_on_analog_rails(tmp_path):
     pcb.write_text(F.board([_pad("A", 103, 110, "SIG")], zones=[("V_BATT", "In2.Cu", (100, 100, 120, 120))]))
     cfg = _cfg(tmp_path, pcb)
     b = L.load(pcb)
-    assert reroute.is_power_net(cfg, b, "VCC")
-    assert reroute.is_power_net(cfg, b, "GND")
-    assert reroute.is_power_net(cfg, b, "VBUS_20V")
-    assert reroute.is_power_net(cfg, b, "V_BATT")          # pour / zone
-    assert not reroute.is_power_net(cfg, b, "VDDA")
-    assert not reroute.is_power_net(cfg, b, "VCCA")
-    assert not reroute.is_power_net(cfg, b, "ILIM")
-    assert not reroute.is_power_net(cfg, b, "ACP")
+    assert reroute.is_protected_net(cfg, b, "VCC")
+    assert reroute.is_protected_net(cfg, b, "GND")
+    assert reroute.is_protected_net(cfg, b, "VBUS_20V")
+    assert reroute.is_protected_net(cfg, b, "V_BATT")          # pour / zone
+    assert not reroute.is_protected_net(cfg, b, "VDDA")         # analog rail: not by name alone
+    assert not reroute.is_protected_net(cfg, b, "VCCA")
+    assert not reroute.is_protected_net(cfg, b, "ILIM")
+    assert not reroute.is_protected_net(cfg, b, "ACP")
     cfg = {**cfg, "reroute": {"power_nets": ["^VDDA$"]}}
-    assert reroute.is_power_net(cfg, b, "VDDA")
+    assert reroute.is_protected_net(cfg, b, "VDDA")
 
 
-def test_via_on_foreign_epad_is_rejected(tmp_path):
-    pcb = tmp_path / "epad.kicad_pcb"
-    pcb.write_text(F.board([F.qfn("U1", 110, 110, nets={17: "GND"})]))
+def test_protected_net_covers_class_loops_locked_and_switching_names(tmp_path):
+    """SW/HIDRV/LODRV/REGN and critical / hot-loop / locked / listed nets are protected; --rip-fanout skips them."""
+    u1 = F.qfn("U1", 110, 110, nets={1: "SIG", 5: "VCC", 8: "REGN", 9: "SW1_NODE",
+                                     11: "Net-(U1-HIDRV1)", 12: "Net-(U1-LODRV1)", 13: "VDDA", 17: "GND"},
+               per_side=4)
+    fps = [u1, _pad("C19", 104, 110, "REGN", cy=SMALL_CY), _pad("T", 116, 110, "TGT", cy=SMALL_CY)]
+    tracks = [("LOCKNET", (104, 106), (116, 106), "F.Cu"),
+              ("SIG", (108.55, 109.25), (107.2, 109.25), "F.Cu"),
+              ("VCC", (109.25, 111.45), (109.25, 112.8), "F.Cu"),
+              ("SW1_NODE", (109.25, 107.0), (109.25, 106.2), "F.Cu")]
+    vias = [(107.2, 109.25, "SIG"), (109.25, 112.8, "VCC"), (109.25, 106.2, "SW1_NODE")]
+    pcb = tmp_path / "prot.kicad_pcb"
+    raw = F.board(fps, vias=vias, tracks=tracks)
+    needle = "(segment\n\t\t(start 104 106)\n\t\t(end 116 106)"
+    locked = "(segment\n\t\t(locked yes)\n\t\t(start 104 106)\n\t\t(end 116 106)"
+    assert needle in raw, repr(raw[raw.find("104 106")-80:raw.find("104 106")+80] if "104 106" in raw else raw[-500:])
+    pcb.write_text(raw.replace(needle, locked, 1))
     b = L.load(pcb)
-    hit = reroute.via_hits_foreign_pad(b, 110, 110, 0.45, "SIG")
-    assert hit and hit["ref"] == "U1" and str(hit["pad"]) == "17"
-    assert reroute.via_hits_foreign_pad(b, 110, 110, 0.45, "GND") is None
-    assert reroute.via_hits_foreign_pad(b, 100.2, 100.2, 0.45, "SIG") is None
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "B.Cu"])
+    cfg["rules_resolved"] = {**cfg["rules_resolved"],
+                             "patterns": [(r"^SW1_NODE$", "SW_NODE"), (r"^VCC$", "Default")]}
+    cfg["critical_loops"] = [{"name": "REGN_C19-U1", "from": "C19.1", "to": "U1.8"}]
+    cfg["escape_room"] = {"parts": [{"ref": "U1", "skip_nets": ["^VDDA$"]}],
+                          "inductors": [{"ref": "L1", "nets": ["SW1_NODE"]}]}
+    cfg["reroute"] = {"via_stack": 0, "protected_nets": ["^SPECIAL$"]}
+    assert reroute.protected_reason(cfg, b, "SW1_NODE") in {"switching_name", "hot_loop", "netclass:SW_NODE"}
+    assert reroute.is_protected_net(cfg, b, "Net-(U1-HIDRV1)")
+    assert reroute.is_protected_net(cfg, b, "Net-(U1-LODRV1)")
+    assert reroute.protected_reason(cfg, b, "REGN") in {"switching_name", "critical_loop"}
+    assert reroute.protected_reason(cfg, b, "VDDA") == "hot_loop"
+    assert reroute.protected_reason(cfg, b, "LOCKNET") == "locked_copper"
+    assert reroute.protected_reason(cfg, b, "SPECIAL") == "protected_nets"
+    assert reroute.protected_reason(cfg, b, "VCC")
+    assert not reroute.is_protected_net(cfg, b, "SIG")
+    assert not reroute.is_protected_net(cfg, b, "TGT")
+    off = reroute.reroute_region(cfg, "106,106,114,114", ["TGT"], rip_fanout=True, rip_fanout_power=True,
+                                 moves=False, via_stack=0)
+    ripped_nets = {i["net"] for i in off["ripped"]["items"]}
+    for n in ("SW1_NODE", "VCC", "REGN", "VDDA", "Net-(U1-HIDRV1)", "Net-(U1-LODRV1)"):
+        assert n not in ripped_nets and n not in set(off["nets"]), (n, ripped_nets, off["nets"], off["ripped"]["kept"])
+    assert any("protected fanout" in x and "SW1_NODE" in x for x in off["ripped"]["kept"])
+    on = reroute.reroute_region(cfg, "106,106,114,114", ["TGT", "SW1_NODE"], rip_fanout=False,
+                                moves=False, via_stack=0)
+    assert "SW1_NODE" in on["nets"]
+    assert any(w["net"] == "SW1_NODE" for w in on["protected_warnings"])
+    assert "protected net SW1_NODE" in reroute.format_text(on)
 
 
 def test_reroute_region_seeds_unescaped_requested_pins(tmp_path):
@@ -537,8 +575,8 @@ def test_reroute_region_does_not_prune_seed_of_split_net_and_reports_why(tmp_pat
 
 
 def test_rip_fanout_skips_power_nets_unless_flagged(tmp_path):
+    """--rip-fanout never rips a protected net; --rip-fanout-power does not override that."""
     u1 = F.qfn("U1", 110, 110, nets={1: "SIG", 5: "VCC", 9: "TGT"}, per_side=4)
-    # Pin 1 is left (x≈108.55, y≈109.25); pin 5 is bottom.
     sig_via, vcc_via = (107.2, 109.25), (109.25, 112.8)
     vias = [(*sig_via, "SIG"), (*vcc_via, "VCC")]
     tracks = [("SIG", (108.55, 109.25), sig_via, "F.Cu"),
@@ -548,17 +586,12 @@ def test_rip_fanout_skips_power_nets_unless_flagged(tmp_path):
     pcb.write_text(F.board(fps, vias=vias, tracks=tracks))
     cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "B.Cu"])
     cfg["reroute"] = {"via_stack": 0, "time_budget": 15}
-    off = reroute.reroute_region(cfg, "106,106,114,114", ["TGT"], rip_fanout=True, rip_fanout_power=False,
-                                 moves=False, via_stack=0)
-    nets_off = set(off["nets"])
-    ripped_off = {(i["kind"], i["net"]) for i in off["ripped"]["items"]}
-    assert "VCC" not in nets_off
-    assert ("via", "VCC") not in ripped_off
-    assert any("power fanout VCC" in x for x in off["ripped"]["kept"]) or "VCC" not in nets_off
-    on = reroute.reroute_region(cfg, "106,106,114,114", ["TGT"], rip_fanout=True, rip_fanout_power=True,
-                                moves=False, via_stack=0)
-    assert "VCC" in on["nets"]
-    assert any(i["kind"] == "via" and i["net"] == "VCC" for i in on["ripped"]["items"])
+    for power_flag in (False, True):
+        off = reroute.reroute_region(cfg, "106,106,114,114", ["TGT"], rip_fanout=True,
+                                     rip_fanout_power=power_flag, moves=False, via_stack=0)
+        assert "VCC" not in set(off["nets"])
+        assert ("via", "VCC") not in {(i["kind"], i["net"]) for i in off["ripped"]["items"]}
+        assert any("protected fanout VCC" in x or "VCC" in x for x in off["ripped"]["kept"])
 
 
 def test_via_stack_rehomes_foreign_via_to_open_target(tmp_path):

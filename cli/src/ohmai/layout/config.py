@@ -60,9 +60,12 @@ DEFAULTS: dict = {
                 "time_budget": 60.0,           # s wall clock for the whole replan (status: timeout, board untouched)
                 "max_expand": 20000000,        # total A* expansions across the replan
                 "search_expand": 400000,       # A* expansions per single search
-                # --rip-fanout skips these by default (--rip-fanout-power includes them).
-                "power_classes": ["POWER", "PWR", "BATT", "HV", "GND"],
-                "power_nets": [],              # extra regexes treated as power
+                # --rip-fanout never rips protected nets (only an explicit --ripup, which warns).
+                "power_classes": ["POWER", "PWR", "BATT", "HV", "GND", "SW", "SWITCH", "VBUS", "VIN"],
+                "power_nets": [],              # extra regexes treated as power / protected
+                "protected_nets": [],          # extra regexes that --rip-fanout must never rip
+                "protected_names": [           # switching / gate-drive / REGN even when class is Default
+                    r"(^|[^A-Za-z])(SW[0-9]*_NODE|HIDRV[0-9]*|LODRV[0-9]*|REGN)([^A-Za-z]|$)"],
                 "via_stack": 3},               # max foreign vias moved jointly to free a still-split net (0 = off)
     # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every
     # move becomes an owner question. In-band moves are applied with native DRC and logged as D-entries.
@@ -176,7 +179,7 @@ def _check_budgets(cfg: dict) -> None:
     vs = rr.get("via_stack", 3)
     if isinstance(vs, bool) or not isinstance(vs, (int, float)) or vs < 0 or vs > 6:
         raise ConfigError(f"layout.reroute.via_stack: expected 0..6, got {vs!r}")
-    for key in ("power_classes", "power_nets"):
+    for key in ("power_classes", "power_nets", "protected_nets", "protected_names"):
         if not isinstance(rr.get(key, []), list) or not all(isinstance(x, str) for x in rr.get(key, [])):
             raise ConfigError(f"layout.reroute.{key}: expected a list of strings")
 

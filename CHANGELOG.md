@@ -87,6 +87,13 @@ Historical internal project names are anonymized aliases, not public repositorie
   still-split net; `--rip-fanout` skips power nets (planes, pours, power classes, name heuristics;
   `--rip-fanout-power` includes them). Analog rails such as VDDA are not treated as power unless
   listed.
+- `--rip-fanout` never rips a protected net (planes, pours, critical_loops and
+  hot-loop lists including `escape_room` inductor nets and skip_nets, locked
+  copper, a non-Default power/HV/switching net class, `reroute.protected_nets`,
+  or switching names such as SW*_NODE / HIDRV / LODRV / REGN). Naming one in
+  `--ripup` still rips it and warns. `--rip-fanout-power` does not override
+  that. Analog rails such as VDDA stay unprotected unless they appear on one
+  of those lists (or are a pour).
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 
