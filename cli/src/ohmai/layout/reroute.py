@@ -124,6 +124,44 @@ def operations(board, index: dict, plan: dict, tag: str = "rr") -> list[dict]:
     return ops
 
 
+def _cu_key(o) -> tuple:
+    if hasattr(o, "x0"):
+        a, b2 = (round(o.x0, 4), round(o.y0, 4)), (round(o.x1, 4), round(o.y1, 4))
+        return ("t", o.net, o.layer, min(a, b2), max(a, b2), round(float(o.width), 4))
+    return ("v", o.net, round(o.x, 4), round(o.y, 4), round(float(o.d), 4), round(float(getattr(o, "drill", 0)), 4))
+
+
+def plan_from_boards(board, final, moves=()) -> dict:
+    """The change list as the exact difference between the board on disk and the planned final board: drops are
+    board copper that is gone, adds are copper that is new, and identical drop+add pairs (copper restored to its
+    original geometry) cancel. Building it from the final board (instead of accumulating per-stage rows) means
+    copper an earlier stage placed and a later stage moved again can never be lost or referenced stale."""
+    have = {id(o) for o in list(final.segments) + list(final.vias)}
+    orig = {id(o) for o in list(board.segments) + list(board.vias)}
+    gone = [o for o in list(board.segments) + list(board.vias) if id(o) not in have]
+    new = [o for o in list(final.segments) + list(final.vias) if id(o) not in orig]
+    pool: dict = {}
+    for o in new:
+        pool.setdefault(_cu_key(o), []).append(o)
+    drop = []
+    for o in gone:
+        same = pool.get(_cu_key(o))
+        if same:
+            same.pop()
+            continue
+        drop.append(R.describe_obj(o))
+    add_t, add_v = [], []
+    for rows in pool.values():
+        for o in rows:
+            if hasattr(o, "x0"):
+                add_t.append({"net": o.net, "layer": o.layer, "x0": round(o.x0, 4), "y0": round(o.y0, 4),
+                              "x1": round(o.x1, 4), "y1": round(o.y1, 4), "width": o.width})
+            else:
+                add_v.append({"net": o.net, "x": round(o.x, 4), "y": round(o.y, 4), "size": o.d,
+                              "drill": getattr(o, "drill", 0.2)})
+    return {"moves": list(moves), "drop": drop, "add_tracks": add_t, "add_vias": add_v}
+
+
 def validate_refs(board, index: dict, plan: dict) -> list[str]:
     """Every reference a change list will carry must resolve on the board it is emitted against: each drop
     matches exactly one existing straight segment / through via (by net + geometry), no copper is deleted
@@ -1344,7 +1382,19 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
             plan["add_vias"] += list(cp.get("add_vias") or []) + extra_v
             added[net]["islands_after"] = n_after
             move_log.append({"net": net, "candidate": cand, "moves": mv})
+    # The change list is the exact board -> final-board difference (every stage, every via-stack pass).
+    plan = plan_from_boards(board, b, plan["moves"])
     plan, stale = reconcile_plan(index, plan)
+    # Nets the plan touches beyond the requested ones (via-stack moves) may not get worse either.
+    touched = {d["net"] for d in plan["drop"]} | {t["net"] for t in plan["add_tracks"]} | {
+        v["net"] for v in plan["add_vias"]}
+    rep["foreign_regressions"] = []
+    for n in sorted(touched - set(nets)):
+        if not n:
+            continue
+        n0, n1 = R.islands_in(cfg, board, n, None), R.islands_in(cfg, b, n, None)
+        if n1 > n0:
+            rep["foreign_regressions"].append({"net": n, "islands_before": n0, "islands_after": n1})
     rep["stale_refs_removed"] = [{k: d.get(k) for k in ("kind", "net", "at", "from", "to", "layer") if d.get(k)}
                                  for d in stale]
     rep["plan_errors"] = validate_refs(board, index, plan)
@@ -1366,7 +1416,8 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     rep["owner_questions"] = owner_q
     rep["plan"] = plan
     rep["escape_before"] = {ref: sorted(res["unescaped"]) for ref, res in plans.items()}
-    rep["regressions"] = [p["net"] for p in per_net if p["islands_after"] > p["islands_before"]]
+    rep["regressions"] = [p["net"] for p in per_net if p["islands_after"] > p["islands_before"]] + [
+        r["net"] for r in rep.get("foreign_regressions") or []]
     rep["improved"] = [p["net"] for p in per_net if p["islands_after"] < p["islands_before"]]
     rep["copper_conflicts"] = copper_conflicts(cfg, b, plan["add_tracks"], plan["add_vias"])
     rep["status"] = ("stale_refs" if rep["plan_errors"] else "conflict" if rep["copper_conflicts"] else

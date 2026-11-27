@@ -804,3 +804,28 @@ def test_change_list_refs_are_validated_and_moved_via_refs_reconciled(tmp_path):
 def R_describe(o):
     from ohmai.layout import rehome as R
     return R.describe_obj(o)
+
+
+def test_plan_is_the_exact_board_to_final_difference(tmp_path):
+    """Stage 1 moves a W1 via (fresh copper), stage 2 moves that fresh via again and carries stage-1 tracks;
+    a W2 track is ripped and restored to its original geometry. The plan holds only the real board drop, the
+    final copper, no ref to the stage-1 via, and nothing for the restored W2 track."""
+    pcb = _walls_board(tmp_path)
+    from ohmai.layout import rehome as R
+    board = L.load(pcb)
+    index = reroute.copper_index(pcb)
+    w1 = next(s for s in board.segments if s.net == "W1")
+    w2 = next(s for s in board.segments if s.net == "W2")
+    v1 = {"net": "W1", "x": 108.6, "y": 110.0, "size": 0.45, "drill": 0.2}
+    t1 = {"net": "W1", "layer": "B.Cu", "x0": 109, "y0": 106, "x1": 109, "y1": 114, "width": 0.2}
+    s1 = R.edited(board, drop=[w1, w2], add_vias=[v1], add_tracks=[t1])
+    fresh_v1 = next(v for v in s1.vias if v.net == "W1")
+    v2 = {"net": "W1", "x": 108.2, "y": 112.0, "size": 0.45, "drill": 0.2}
+    w2_back = {"net": "W2", "layer": w2.layer, "x0": w2.x0, "y0": w2.y0, "x1": w2.x1, "y1": w2.y1, "width": w2.width}
+    final = R.edited(s1, drop=[fresh_v1], add_vias=[v2], add_tracks=[w2_back])
+    plan = reroute.plan_from_boards(board, final)
+    assert [d["net"] for d in plan["drop"]] == ["W1"] and plan["drop"][0]["kind"] == "track"
+    assert plan["add_vias"] == [{**v2, "x": 108.2, "y": 112.0}]
+    assert [t["layer"] for t in plan["add_tracks"]] == ["B.Cu"]
+    assert reroute.validate_refs(board, index, plan) == []
+    assert [o["op"] for o in reroute.operations(board, index, plan)] == ["track.delete", "track.add", "via.add"]
