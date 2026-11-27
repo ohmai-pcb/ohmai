@@ -120,6 +120,10 @@ Historical internal project names are anonymized aliases, not public repositorie
   a drop that names copper the same plan adds (a via moved twice) cancels that
   add, refs that match nothing are dropped and reported, and `apply_plan`
   refuses any stale ref before a change list is written.
+- `footprint.move` takes an optional `rotation` (absolute degrees or `r90` /
+  `r180` / `r270`). apply-changes pre-checks the rotated courtyard against
+  unmoved parts and reports each move's largest pad travel against the
+  autonomy band, so a turn counts as a move.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

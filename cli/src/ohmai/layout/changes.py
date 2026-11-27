@@ -142,6 +142,48 @@ def _native(data: dict, board: Path, candidate: Path, work: Path) -> dict:
     return result
 
 
+def move_checks(cfg: dict, board_path: Path, ops: list[dict]) -> tuple[list[dict], list[str]]:
+    """footprint.move pre-checks on the placement model, rotation included: the courtyard is the ROTATED box at
+    the new spot (a new overlap with an unmoved part is refused before any native work) and the move's largest
+    pad travel is classified against the autonomy band (layout.yaml autonomous_moves), so a pure turn counts."""
+    from . import placement as L
+    from .blocked import band_of, part_class
+
+    mv = [o for o in ops if o.get('op') == 'footprint.move']
+    if not mv:
+        return [], []
+    board = L.load(board_path)
+    band = band_of(cfg)
+    refs = tuple(o['ref'] for o in mv)
+    rows, errors = [], []
+    for o in mv:
+        fp = board.footprints.get(o['ref'])
+        if fp is None:
+            continue    # the native worker reports unknown footprints
+        try:
+            rot = L.resolve_rotation(fp.rot, o.get('rotation'))
+        except ValueError as e:
+            errors.append(f"{o['ref']}: {e}")
+            continue
+        x, y = (float(v) for v in o['to'])
+        others = tuple(r for r in refs if r != o['ref'])
+        _, why_new = L.fits(board, o['ref'], x, y, rot, ignore=others)
+        _, why_old = L.fits(board, o['ref'], fp.x, fp.y, fp.rot, ignore=others)
+        was = {w.split()[2] for w in why_old if w.startswith('courtyard overlaps')}
+        new = [w for w in why_new if w.startswith('courtyard overlaps') and w.split()[2] not in was]
+        cls = part_class(o['ref'], band)
+        limit = {'passive': band.get('passives_mm'), 'ic': band.get('ics_mm')}.get(cls)
+        disp = L.pad_displacement(fp, x, y, rot)
+        cy = L.moved_courtyard(fp, x, y, rot)
+        rows.append({'id': o['id'], 'ref': o['ref'], 'to': [x, y], 'rotation': round(rot, 4),
+                     'from_rotation': round(float(fp.rot), 4), 'displacement_mm': round(disp, 4), 'class': cls,
+                     'band_mm': limit, 'in_band': bool(limit) and disp <= float(limit) + 1e-9,
+                     'courtyard': [round(v, 4) for v in cy] if cy else None, 'new_courtyard_overlaps': new})
+        if new:
+            errors.append(f"{o['id']}: {o['ref']} at {x:g},{y:g} rot {rot:g}: " + '; '.join(new))
+    return rows, errors
+
+
 COURTYARD_TYPES = ('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard')
 
 
@@ -164,6 +206,9 @@ def apply(cfg: dict, path: Path, dry_run: bool = False, gate=None) -> dict:
         floor = max(0.127, float(cfg.get('rules_resolved', {}).get('min_connection', 0)))
         rules = cfg.get('rules_resolved', {})
         data = load(path, board, float(rules.get('clearance', 0.15)))
+        result['moves'], move_errors = move_checks(cfg, board, data['operations'])
+        if move_errors:
+            raise ChangeError('footprint.move adds a courtyard overlap: ' + ' | '.join(move_errors))
         classes = rules.get('classes', {})
         tree = sexp.parse(board.read_text())
         data['net_clearances'] = {}

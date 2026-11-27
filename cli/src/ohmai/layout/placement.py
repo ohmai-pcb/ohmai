@@ -12,6 +12,7 @@ boxes rather than one board-spanning box. Coordinates are KiCad board mm (y down
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -545,6 +546,29 @@ def moved_courtyard(fp: Footprint, x: float, y: float, rot: float | None = None)
     if not cys:
         return None
     return min(b[0] for b in cys), min(b[1] for b in cys), max(b[2] for b in cys), max(b[3] for b in cys)
+
+
+def resolve_rotation(current: float, spec) -> float:
+    """Absolute orientation (degrees, 0..360) for a footprint.move `rotation`: a number is absolute,
+    'r90' / 'r180' / 'r270' turn relative to `current`; None keeps it."""
+    if spec is None:
+        return float(current) % 360.0
+    if isinstance(spec, str):
+        m = re.fullmatch(r"r(90|180|270)", spec.strip())
+        if not m:
+            raise ValueError(f"rotation {spec!r}: expected degrees or r90 / r180 / r270")
+        return (float(current) + float(m.group(1))) % 360.0
+    v = float(spec)
+    if not math.isfinite(v):
+        raise ValueError("rotation must be finite")
+    return v % 360.0
+
+
+def pad_displacement(fp: Footprint, x: float, y: float, rot: float | None = None) -> float:
+    """Largest pad-centre travel (mm) of a move/turn: what an autonomy band limits, so a pure rotation counts."""
+    moved = moved_pads(fp, x, y, rot)
+    return max((math.dist((a.x, a.y), (b.x, b.y)) for a, b in zip(fp.pads, moved, strict=False)),
+               default=math.dist((fp.x, fp.y), (x, y)))
 
 
 def move(board: Board, ref: str, x: float, y: float, rot: float | None = None) -> None:

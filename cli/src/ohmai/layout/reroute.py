@@ -89,8 +89,11 @@ def operations(board, index: dict, plan: dict, tag: str = "rr") -> list[dict]:
     ops: list[dict] = []
     for k, m in enumerate(plan.get("moves") or []):
         fp = board.footprints[m["ref"]]
-        ops.append({"id": f"{tag}-move-{k}-{m['ref']}", "op": "footprint.move", "ref": m["ref"],
-                    "expect": {"at": [fp.x, fp.y], "rotation": float(fp.rot)}, "to": [float(v) for v in m["to"]]})
+        op = {"id": f"{tag}-move-{k}-{m['ref']}", "op": "footprint.move", "ref": m["ref"],
+              "expect": {"at": [fp.x, fp.y], "rotation": float(fp.rot)}, "to": [float(v) for v in m["to"][:2]]}
+        if m.get("rotation") is not None:
+            op["rotation"] = m["rotation"]
+        ops.append(op)
     seen = set()
     for k, d in enumerate(plan.get("drop") or []):
         hit = _match(index, d)
@@ -204,8 +207,12 @@ def write_local(src: Path, dst: Path, plan: dict, index: dict | None = None) -> 
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(sexp.dumps(tree) + "\n", encoding="utf-8")
+    board0 = L.load(Path(src)) if any(m.get("rotation") is not None for m in plan.get("moves") or []) else None
     for m in plan.get("moves") or []:
-        L.stage_move(dst, dst, m["ref"], float(m["to"][0]), float(m["to"][1]))
+        rot = None
+        if m.get("rotation") is not None:
+            rot = L.resolve_rotation(board0.footprints[m["ref"]].rot, m["rotation"])
+        L.stage_move(dst, dst, m["ref"], float(m["to"][0]), float(m["to"][1]), rot)
     return dst
 
 

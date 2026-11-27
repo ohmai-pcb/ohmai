@@ -477,7 +477,7 @@ rebase the affected operations against the new board.
 | `zone.add` | `net`, `layer`, `polygon:[[x,y],...]`, `priority`, `clearance`, `min_thickness`, `pad_connection`, `island_removal` |
 | `zone.edit` | `uuid`, `expect` with at least `net`, `layer`, `polygon` (other zone.add fields optional), `set` containing at least one editable zone setting; `set.polygon` resizes/reshapes. Optional `polygon_tolerance`, or `match: "uuid"` (see below) |
 | `zone.delete` | `uuid`, `expect` with at least `net`, `layer`, `polygon`. Optional `polygon_tolerance`, or `match: "uuid"` |
-| `footprint.move` | `ref`, `expect:{"at":[x,y],"rotation":degrees}`, `to:[x,y]` (translation only) |
+| `footprint.move` | `ref`, `expect:{"at":[x,y],"rotation":degrees}`, `to:[x,y]`, optional `rotation` (absolute degrees, or `r90` / `r180` / `r270` relative). The rotated courtyard is pre-checked against unmoved parts, and the largest pad travel (a pure turn counts) is reported against `autonomous_moves` in `moves` |
 
 Zone `pad_connection` is `solid`, `thermal` or `none`; `island_removal` is `always` or `never`.
 Optional `thermal_gap` and `thermal_spoke` apply to zone add/edit and can be included in `expect`.

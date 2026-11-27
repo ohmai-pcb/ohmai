@@ -59,7 +59,8 @@ def out_of_budget() -> str | None:
 
 def edited(board, *, drop=(), add_tracks=(), add_vias=(), moves=()):
     """Shallow board copy with copper objects in `drop` removed, fresh copper dicts added and parts moved
-    (`moves` = [(ref, x, y)]). The input board is never changed."""
+    (`moves` = [(ref, x, y[, rotation])], rotation absolute degrees or r90/r180/r270). The input board is never
+    changed."""
     out = copy.copy(board)
     gone = {id(o) for o in drop}
     out.segments = [s for s in board.segments if id(s) not in gone] + [
@@ -70,9 +71,13 @@ def edited(board, *, drop=(), add_tracks=(), add_vias=(), moves=()):
     out.tracks = [(s.net, s.layer) for s in out.segments]
     if moves:
         out.footprints = dict(board.footprints)
-        for ref, x, y in moves:
+        for mv in moves:
+            ref, x, y = mv[:3]
+            rot = mv[3] if len(mv) > 3 else None
             out.footprints[ref] = copy.deepcopy(board.footprints[ref])
-            L.move(out, ref, float(x), float(y))
+            if isinstance(rot, str):
+                rot = L.resolve_rotation(board.footprints[ref].rot, rot)
+            L.move(out, ref, float(x), float(y), None if rot is None else float(rot))
     return out
 
 

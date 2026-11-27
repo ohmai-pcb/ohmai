@@ -207,6 +207,14 @@ def run(data, source, output):
                     raise ValueError('footprint position/rotation does not match expect')
                 removed.update(identity(pad) for pad in fp.Pads())
                 fp.SetPosition(point(op['to']))
+                if op.get('rotation') is not None:
+                    rot = op['rotation']
+                    cur = fp.GetOrientationDegrees()
+                    if isinstance(rot, str):
+                        new_deg = (cur + float(rot[1:])) % 360.0
+                    else:
+                        new_deg = float(rot) % 360.0
+                    fp.SetOrientationDegrees(new_deg)
                 proposed.extend((op, pad, shapes(pad)) for pad in fp.Pads())
                 continue
             else:

@@ -493,6 +493,21 @@
                 "items": {
                   "type": "number"
                 }
+              },
+              "rotation": {
+                "description": "Optional new orientation: absolute degrees, or r90 / r180 / r270 relative to the current one.",
+                "oneOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "r90",
+                      "r180",
+                      "r270"
+                    ]
+                  }
+                ]
               }
             },
             "required": [
