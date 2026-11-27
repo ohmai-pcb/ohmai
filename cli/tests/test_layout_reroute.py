@@ -288,7 +288,9 @@ def test_apply_changes_refuses_new_courtyard_overlap(tmp_path):
     plan = {"moves": [{"ref": "C1", "to": [106.0, 110.0]}], "drop": [], "add_tracks": [], "add_vias": []}
     res = reroute.apply_plan(cfg, plan, dry_run=True)
     assert not res["ok"], res
-    assert "courtyards_overlap" in (res["apply_changes"]["aggregate_regressions"] or {}), res
+    # Refused by the local rotated-courtyard pre-check, or by the native DRC courtyard count.
+    assert ("courtyard overlap" in str(res["apply_changes"].get("error") or "")
+            or "courtyards_overlap" in (res["apply_changes"]["aggregate_regressions"] or {})), res
     ok = reroute.apply_plan(cfg, {**plan, "moves": [{"ref": "C1", "to": [104.5, 110.0]}]}, dry_run=True)
     assert ok["ok"], ok
 
