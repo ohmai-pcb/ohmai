@@ -220,15 +220,21 @@ def build(board, net_name: str, layers: list[str], rules: dict, g, edge_box, tra
         return max(x0, x1) < gx0 or min(x0, x1) > gx1 or max(y0, y1) < gy0 or min(y0, y1) > gy1
 
     for seg in list(board.segments) + [_Seg(**s) for s in fresh_tracks]:
-        if S._same_net(seg.net, net_name) or seg.layer not in layers or outside(seg.x0, seg.y0, seg.x1, seg.y1):
+        if S._same_net(seg.net, net_name) or outside(seg.x0, seg.y0, seg.x1, seg.y1):
             continue
-        li = layers.index(seg.layer)
+        # A through via spans every copper layer: copper on a layer this net may not route on (a declared
+        # plane layer carrying legacy signal tracks, say) still blocks via sites.
+        on_layer = seg.layer in layers
+        if not on_layer and not str(seg.layer).endswith(".Cu"):
+            continue
         cl, why = _rule(rules, net_name, seg.net)
         ob = new("track", net=seg.net, layer=seg.layer, clearance=cl, clearance_rule=why,
                  fresh=isinstance(seg, _Seg), src=seg,
                  geom={"from": [round(seg.x0, 4), round(seg.y0, 4)], "to": [round(seg.x1, 4), round(seg.y1, 4)],
                        "width": seg.width})
-        _add(ob, li, thick_seg_mask(g, seg.x0, seg.y0, seg.x1, seg.y1, seg.width / 2 + cl + track_w / 2))
+        if on_layer:
+            _add(ob, layers.index(seg.layer),
+                 thick_seg_mask(g, seg.x0, seg.y0, seg.x1, seg.y1, seg.width / 2 + cl + track_w / 2))
         _add(ob, VIA, shape_mask(g, LineString([(seg.x0, seg.y0), (seg.x1, seg.y1)]).buffer(
             seg.width / 2 + cl + via_d / 2)))
 

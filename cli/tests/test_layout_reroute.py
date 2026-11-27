@@ -701,3 +701,71 @@ def test_via_stack_sees_already_ripped_nontarget_vias(tmp_path):
     ripped = __import__("ohmai.layout.rehome", fromlist=["edited"]).edited(board, drop=[acp_via])
     cands = reroute._stack_candidates(ripped, [acp_via], box, ["TGT"], ["TGT", "ACP"], lambda n: False)
     assert any(c["net"] == "ACP" and c["source"] == "ripped" for c in cands), cands
+
+
+# ---------------------------------------------------------------- final copper set (vias vs every layer)
+def _legacy_plane_board(tmp_path):
+    """SIG must drop to B.Cu (F is forbidden between the pads); a foreign LEG net has wide legacy copper on the
+    declared plane layer In1 right where the cheapest via would go."""
+    fps = [_pad("A", 104, 110, "SIG", size=(0.4, 0.4)), _pad("B", 116, 110, "SIG", size=(0.4, 0.4)),
+           _pad("La", 102, 106, "LEG", size=(0.4, 0.4)), _pad("Lb", 102, 114, "LEG", size=(0.4, 0.4))]
+    # 2.5 mm wide legacy In1 bands under both pads: every via site beside a pad is on LEG copper.
+    tracks = [("LEG", (103.85, 104), (103.85, 116), "In1.Cu", 2.5), ("LEG", (116.15, 104), (116.15, 116), "In1.Cu", 2.5)]
+    pcb = tmp_path / "legacy.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=tracks, inner=1))
+    return pcb
+
+
+def test_copper_conflicts_flags_a_through_via_on_legacy_plane_layer_copper(tmp_path):
+    pcb = _legacy_plane_board(tmp_path)
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "In1.Cu", "B.Cu"])
+    cfg["planes"] = {"GND": "In1.Cu"}
+    from ohmai.layout import rehome as R
+    v = {"net": "SIG", "x": 104.6, "y": 110.0, "size": 0.45, "drill": 0.2}
+    b = R.edited(L.load(pcb), add_vias=[v])
+    conf = reroute.copper_conflicts(cfg, b, [], [v])
+    assert conf and conf[0]["other_net"] == "LEG" and conf[0]["other_layer"] == "In1.Cu", conf
+    clear = {"net": "SIG", "x": 108.0, "y": 110.0, "size": 0.45, "drill": 0.2}
+    assert reroute.copper_conflicts(cfg, R.edited(L.load(pcb), add_vias=[clear]), [], [clear]) == []
+
+
+def test_router_never_places_a_via_on_legacy_signal_copper_of_a_plane_layer(tmp_path):
+    pcb = _legacy_plane_board(tmp_path)
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu", "In1.Cu", "B.Cu"],
+               layer_rules=[{"name": "SIG off F mid", "layers": ["F.Cu"], "box": [105.2, 100, 114.8, 120],
+                             "nets": "^SIG$", "forbid": True}])
+    cfg["_signal_layers_explicit"] = False
+    cfg["planes"] = {"GND": "In1.Cu"}
+    from ohmai.layout import rehome as R
+    with R.budget_scope(10, 3_000_000, 600_000):
+        res = R.connect(cfg, L.load(pcb), "SIG", max_paths=4)
+    assert res["vias"], res
+    b = R.edited(L.load(pcb), add_tracks=res["tracks"], add_vias=res["vias"])
+    assert reroute.copper_conflicts(cfg, b, res["tracks"], res["vias"]) == []
+    assert "In1.Cu" not in {t["layer"] for t in res["tracks"]}
+
+
+def test_clamp_reserves_restored_whole_net_before_target_vias(tmp_path):
+    """W (previously whole) is restored from its original copper; T's planned via sat on that copper. The clamp
+    must reserve W first and re-route T on the restored board, never keep a via that collides with W."""
+    fps = [_pad("Wa", 110, 104, "W", size=(0.4, 0.4)), _pad("Wb", 110, 116, "W", size=(0.4, 0.4)),
+           _pad("Ta", 104, 110, "T", size=(0.4, 0.4)), _pad("Tb", 116, 110, "T", size=(0.4, 0.4))]
+    pcb = tmp_path / "clamp.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=[("W", (110, 104), (110, 116), "F.Cu")]))
+    cfg = _cfg(tmp_path, pcb)
+    from ohmai.layout import rehome as R
+    board = L.load(pcb)
+    objs = [s for s in board.segments if s.net == "W"]
+    ripped = R.edited(board, drop=objs)
+    t_bad = [{"net": "T", "layer": "F.Cu", "x0": 104, "y0": 110, "x1": 110, "y1": 110, "width": 0.2},
+             {"net": "T", "layer": "B.Cu", "x0": 110, "y0": 110, "x1": 116, "y1": 110, "width": 0.2}]
+    v_bad = [{"net": "T", "x": 110, "y": 110, "size": 0.45, "drill": 0.2}]
+    added = {"W": {"tracks": [], "vias": [], "islands_after": 2, "seeded": False},
+             "T": {"tracks": t_bad, "vias": v_bad, "islands_after": 1, "seeded": False}}
+    with R.budget_scope(10, 3_000_000, 600_000):
+        tb, out, cannot = reroute._clamp_whole_nets(cfg, ripped, ripped, added, {"W": 1, "T": 2}, ["W", "T"],
+                                                    objs, lambda n: None)
+    assert out["W"]["islands_after"] == 1 and out["W"].get("restored_original")
+    assert reroute.copper_conflicts(cfg, tb, out["T"]["tracks"], out["T"]["vias"]) == []
+    assert all((v["x"], v["y"]) != (110, 110) for v in out["T"]["vias"])
+    assert out["T"]["islands_after"] == 1 and "T" not in cannot, out["T"]

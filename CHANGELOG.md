@@ -110,6 +110,12 @@ Historical internal project names are anonymized aliases, not public repositorie
 - Region routing is substantially faster: path search is bidirectional A*, and
   a coarse (2x) corridor is tried before a full-resolution search so failed
   and long routes expand far fewer cells.
+- reroute-region checks every new via and track against the final copper set:
+  previously-whole nets are reserved (their kept or restored copper) before a
+  target via is re-placed, a through via is checked against copper on every
+  layer it spans (legacy signal copper on a declared plane layer included),
+  offenders are re-routed on the final board, and anything left is reported as
+  `copper_conflicts` with status `conflict` (never committed).
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

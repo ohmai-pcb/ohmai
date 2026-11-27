@@ -789,6 +789,144 @@ def _via_stack_replan(cfg, ripped, b, added, before, nets, box, scope, objs, sta
 
 
 
+def _cu_layers(layers) -> set[str]:
+    out = set()
+    for lay in layers or ():
+        lay = str(lay)
+        if lay.endswith(".Cu"):
+            out |= {"*"} if lay.startswith("*") else {lay}
+    return out
+
+
+def copper_conflicts(cfg: dict, board, tracks, vias, *, tol: float = 0.002) -> list[dict]:
+    """Clearance check of new copper against the FINAL copper set of `board` (which must already contain the
+    new tracks / vias). A through via spans every copper layer, so it is checked against tracks on all copper
+    layers (legacy signal copper on a declared plane layer included), every via (copper and hole-to-hole) and
+    every pad. A track is checked against tracks on its layer, every via and the pads on its layer. Same-net
+    copper never conflicts. Filled pours are refilled by the native transaction and are not checked here."""
+    from shapely.geometry import LineString, Point
+    from shapely.geometry import box as sbox
+    from shapely.strtree import STRtree
+
+    from .obstacles import _rule
+
+    rules = cfg.get("rules_resolved") or {}
+    hole_hole = float(rules.get("hole_hole", rules.get("hole_to_hole", 0.25)))
+    if not tracks and not vias:
+        return []
+    items = []          # (shape, net, kind, layers:set|None('*'=all), ref, extra)
+    for t in board.segments:
+        items.append((LineString([(t.x0, t.y0), (t.x1, t.y1)]).buffer(t.width / 2, cap_style=1), t.net, "track",
+                      {t.layer}, None, (t.x0, t.y0, t.x1, t.y1)))
+    for v in board.vias:
+        d = getattr(v, "d", None) or getattr(v, "size", 0.45)
+        items.append((Point(v.x, v.y).buffer(d / 2), v.net, "via", {"*"}, None, (v.x, v.y, getattr(v, "drill", 0.0))))
+    for pd in board.pads():
+        lays = _cu_layers(pd.layers) or {"*"}
+        items.append((sbox(*pd.box), pd.net, "pad", lays, f"{pd.ref}.{pd.num}", None))
+    tree = STRtree([it[0] for it in items])
+    out, seen = [], set()
+
+    def check(shape, net, layers, kind, desc, xy):
+        for idx in tree.query(shape.buffer(1.0)):
+            o_shape, o_net, o_kind, o_layers, o_ref, extra = items[int(idx)]
+            if o_net and o_net == net:
+                continue
+            if "*" not in layers and "*" not in o_layers and not (layers & o_layers):
+                continue
+            cl, _ = _rule(rules, net, o_net, o_ref.split(".")[0] if o_ref else None)
+            gap = shape.distance(o_shape)
+            bad = gap < cl - tol
+            why = "clearance"
+            if not bad and kind == "via" and o_kind == "via" and extra:
+                cdist = math.dist(xy, extra[:2])
+                if cdist < desc["drill"] / 2 + extra[2] / 2 + hole_hole - tol:
+                    bad, why = True, "hole_to_hole"
+            if not bad:
+                continue
+            key = (kind, net, tuple(round(c, 3) for c in xy), o_kind, o_net, o_ref,
+                   tuple(round(c, 3) for c in (extra or ())))
+            if key in seen:
+                continue
+            seen.add(key)
+            row = {"kind": kind, "net": net, "at": [round(c, 4) for c in xy], "other_kind": o_kind,
+                   "other_net": o_net or "", "gap_mm": round(gap, 4), "clearance_mm": round(cl, 4), "why": why}
+            if kind == "track":
+                row["layer"] = desc["layer"]
+            if o_ref:
+                row["other_pad"] = o_ref
+            if o_kind == "track":
+                row["other_layer"] = next(iter(o_layers))
+            out.append(row)
+
+    for v in vias:
+        d = float(v.get("size") or v.get("diameter") or 0.45)
+        xy = (float(v["x"]), float(v["y"]))
+        check(Point(*xy).buffer(d / 2), v["net"], {"*"}, "via", {"drill": float(v.get("drill") or 0.2)}, xy)
+    for t in tracks:
+        a, b2 = (float(t["x0"]), float(t["y0"])), (float(t["x1"]), float(t["y1"]))
+        shp = LineString([a, b2]).buffer(float(t["width"]) / 2, cap_style=1) if a != b2 else Point(*a).buffer(
+            float(t["width"]) / 2)
+        check(shp, t["net"], {t["layer"]}, "track", {"layer": t["layer"]}, (*a, *b2))
+    return out
+
+
+def _repair_conflicts(cfg, b, added, before, nets, scope, objs):
+    """Re-route (on the final board) every net whose new copper breaks clearance with the final copper set.
+    Targets (previously split) yield first; a previously-whole net falls back to its original copper when that
+    is clear. Returns (board, added, remaining_conflicts, repaired_nets)."""
+    repaired = []
+    nets = [n for n in nets if n in added] + [n for n in added if n not in nets]
+    before = {n: before.get(n, 1) for n in nets}
+    for _ in range(max(1, len(nets))):
+        new_t = [t for n in nets for t in added[n]["tracks"]]
+        new_v = [v for n in nets for v in added[n]["vias"]]
+        conf = copper_conflicts(cfg, b, new_t, new_v)
+        if not conf:
+            return b, added, [], repaired
+        bad = {c["net"] for c in conf} | {c["other_net"] for c in conf}
+        bad = [n for n in nets if n in bad and (added[n]["tracks"] or added[n]["vias"])]
+        if not bad:
+            return b, added, conf, repaired
+        # Targets first, then previously-whole nets.
+        n = sorted(bad, key=lambda k: (before[k] <= 1, k))[0]
+        mine_t, mine_v = added[n]["tracks"], added[n]["vias"]
+        gone = {id(o) for o in b.segments if any(_same_track(o, t) for t in mine_t)}
+        gone |= {id(o) for o in b.vias if any(_same_via(o, v) for v in mine_v)}
+        b0 = R.edited(b, drop=[o for o in list(b.segments) + list(b.vias) if id(o) in gone])
+        choice = None
+        if before[n] <= 1:
+            b_o, ot, ov = _insert_original(b0, objs, n)
+            if R.islands_in(cfg, b_o, n, scope(n)) <= 1 and not copper_conflicts(cfg, b_o, ot, ov):
+                choice = (b_o, ot, ov)
+        if choice is None and not R.out_of_budget():
+            r_ = R.connect(cfg, b0, n, window=scope(n), max_paths=8)
+            b_r = R.edited(b0, add_tracks=r_["tracks"], add_vias=r_["vias"])
+            if not copper_conflicts(cfg, b_r, r_["tracks"], r_["vias"]):
+                choice = (b_r, list(r_["tracks"]), list(r_["vias"]))
+        if choice is None:
+            choice = (b0, [], [])
+        b, t_, v_ = choice
+        added[n] = {**added[n], "tracks": t_, "vias": v_, "islands_after": R.islands_in(cfg, b, n, scope(n)),
+                    "conflict_repaired": True}
+        repaired.append(n)
+    new_t = [t for n in nets for t in added[n]["tracks"]]
+    new_v = [v for n in nets for v in added[n]["vias"]]
+    return b, added, copper_conflicts(cfg, b, new_t, new_v), repaired
+
+
+def _same_track(o, t) -> bool:
+    if not hasattr(o, "x0") or o.net != t["net"] or o.layer != t["layer"]:
+        return False
+    a, b2 = (float(t["x0"]), float(t["y0"])), (float(t["x1"]), float(t["y1"]))
+    return ((math.dist((o.x0, o.y0), a) < TOL and math.dist((o.x1, o.y1), b2) < TOL)
+            or (math.dist((o.x0, o.y0), b2) < TOL and math.dist((o.x1, o.y1), a) < TOL))
+
+
+def _same_via(o, v) -> bool:
+    return (not hasattr(o, "x0")) and o.net == v["net"] and math.dist((o.x, o.y), (float(v["x"]), float(v["y"]))) < TOL
+
+
 def _clamp_whole_nets(cfg, ripped, b, added, before, nets, objs, scope):
     """Never keep a plan that leaves a previously-whole net worse.
 
@@ -806,27 +944,52 @@ def _clamp_whole_nets(cfg, ripped, b, added, before, nets, objs, scope):
     add_t, add_v = [], []
     new_added = {}
     tb = ripped
+    for n, row in added.items():
+        if n in nets:
+            continue
+        t_ = [t for t in row["tracks"] if not any(_same_track(o, t) for o in tb.segments)]
+        v_ = [v for v in row["vias"] if not any(_same_via(o, v) for o in tb.vias)]
+        if t_ or v_:
+            tb = R.edited(tb, add_tracks=t_, add_vias=v_)
     for n in [n for n in nets if before[n] <= 1]:
+        if added[n]["islands_after"] <= 1:
+            # Intact: keep its own (already placed, already avoided) copper.
+            tb = R.edited(tb, add_tracks=added[n]["tracks"], add_vias=added[n]["vias"])
+            new_added[n] = {**added[n], "islands_after": R.islands_in(cfg, tb, n, scope(n))}
+            continue
         tb, ot, ov = _insert_original(tb, objs, n)
         add_t += ot
         add_v += ov
         new_added[n] = {"tracks": ot, "vias": ov, "islands_after": R.islands_in(cfg, tb, n, scope(n)),
                         "seeded": False, "restored_original": True}
+    # Every previously-whole net is now reserved on tb BEFORE any target via is (re)placed.
     for n in [n for n in nets if before[n] > 1]:
-        # Try the planned target copper; drop it if it would regress a whole net.
+        def ok(board_, t_, v_):
+            return (not any(R.islands_in(cfg, board_, w, scope(w)) > 1 for w in nets if before[w] <= 1)
+                    and not copper_conflicts(cfg, board_, t_, v_))
         trial = R.edited(tb, add_tracks=added[n]["tracks"], add_vias=added[n]["vias"])
-        if any(R.islands_in(cfg, trial, w, scope(w)) > 1 for w in nets if before[w] <= 1):
-            new_added[n] = {"tracks": [], "vias": [], "islands_after": R.islands_in(cfg, tb, n, scope(n)),
-                            "seeded": added[n].get("seeded"), "dropped_to_keep_wholes": True}
-            cannot.append(n)
-        else:
+        if ok(trial, added[n]["tracks"], added[n]["vias"]):
             tb = trial
             new_added[n] = {**added[n], "islands_after": R.islands_in(cfg, tb, n, scope(n))}
-            if new_added[n]["islands_after"] > 1:
-                cannot.append(n)
-    # Include any extra nets via-stack added (not in `nets`? they're in added keys)
+        else:
+            r_ = R.connect(cfg, tb, n, window=scope(n), max_paths=8) if not R.out_of_budget() else None
+            t_r = R.edited(tb, add_tracks=r_["tracks"], add_vias=r_["vias"]) if r_ else None
+            if r_ and (r_["tracks"] or r_["vias"]) and ok(t_r, r_["tracks"], r_["vias"]):
+                tb = t_r
+                new_added[n] = {**added[n], "tracks": list(r_["tracks"]), "vias": list(r_["vias"]),
+                                "islands_after": R.islands_in(cfg, tb, n, scope(n)), "rerouted_on_restored": True}
+            else:
+                new_added[n] = {"tracks": [], "vias": [], "islands_after": R.islands_in(cfg, tb, n, scope(n)),
+                                "seeded": added[n].get("seeded"), "dropped_to_keep_wholes": True}
+        if new_added[n]["islands_after"] > 1:
+            cannot.append(n)
+    # Extra (non-requested) nets the via-stack moved: keep their copper on the rebuilt board too.
     for n, row in added.items():
         if n not in new_added:
+            t_ = [t for t in row["tracks"] if not any(_same_track(o, t) for o in tb.segments)]
+            v_ = [v for v in row["vias"] if not any(_same_via(o, v) for o in tb.vias)]
+            if t_ or v_:
+                tb = R.edited(tb, add_tracks=t_, add_vias=v_)
             new_added[n] = row
     return tb, new_added, cannot
 
@@ -1067,6 +1230,13 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
             stack_report["reason"] = end_rep.get("reason") or stack_report.get("reason")
         b, added, cannot_fit = _clamp_whole_nets(cfg, ripped, b, added, before, nets, objs, scope)
         rep["cannot_fit"] = cannot_fit
+    # Every new via / track is checked against the FINAL copper set (restored whole nets, legacy copper on
+    # plane layers, the other replanned nets); offenders are re-routed on that final board.
+    b, added, _left, repaired = _repair_conflicts(cfg, b, added, before, nets, scope, objs)
+    rep["conflicts_repaired"] = repaired
+    if repaired:
+        rep["cannot_fit"] = sorted(set(rep.get("cannot_fit") or [])
+                                   | {n for n in nets if before[n] > 1 and added[n]["islands_after"] > 1})
     plan = {"moves": [], "drop": [R.describe_obj(o) for o in objs],
             "add_tracks": [t for row in added.values() for t in row["tracks"]],
             "add_vias": [v for row in added.values() for v in row["vias"]]}
@@ -1142,7 +1312,9 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     rep["escape_before"] = {ref: sorted(res["unescaped"]) for ref, res in plans.items()}
     rep["regressions"] = [p["net"] for p in per_net if p["islands_after"] > p["islands_before"]]
     rep["improved"] = [p["net"] for p in per_net if p["islands_after"] < p["islands_before"]]
-    rep["status"] = ("regression" if rep["regressions"] else "connected" if all(p["islands_after"] <= 1 for p in per_net)
+    rep["copper_conflicts"] = copper_conflicts(cfg, b, plan["add_tracks"], plan["add_vias"])
+    rep["status"] = ("conflict" if rep["copper_conflicts"] else
+                     "regression" if rep["regressions"] else "connected" if all(p["islands_after"] <= 1 for p in per_net)
                      else "improved" if rep["improved"] else "unchanged")
     return rep
 
@@ -1318,6 +1490,13 @@ def format_text(rep: dict, res: dict | None = None) -> str:
         lines.append(f"  owner question: {q}")
     if rep.get("cannot_fit"):
         lines.append("  cannot fit with previously-whole nets intact: " + ", ".join(rep["cannot_fit"]))
+    if rep.get("conflicts_repaired"):
+        lines.append("  re-routed on the final copper set (clearance): " + ", ".join(rep["conflicts_repaired"]))
+    for c in (rep.get("copper_conflicts") or [])[:8]:
+        lines.append(f"  copper conflict: new {c['kind']} {c['net']} at {c['at']} vs {c['other_kind']} "
+                     f"{c['other_net'] or '<no net>'}" + (f" on {c['other_layer']}" if c.get("other_layer") else "")
+                     + (f" ({c['other_pad']})" if c.get("other_pad") else "")
+                     + f": {c['gap_mm']} mm < {c['clearance_mm']} mm ({c['why']})")
     lines.append(f"  status: {rep['status']}")
     if res is not None:
         if res.get("operations"):
