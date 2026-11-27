@@ -116,6 +116,10 @@ Historical internal project names are anonymized aliases, not public repositorie
   layer it spans (legacy signal copper on a declared plane layer included),
   offenders are re-routed on the final board, and anything left is reported as
   `copper_conflicts` with status `conflict` (never committed).
+- Change-list references are validated against the board when they are emitted:
+  a drop that names copper the same plan adds (a via moved twice) cancels that
+  add, refs that match nothing are dropped and reported, and `apply_plan`
+  refuses any stale ref before a change list is written.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

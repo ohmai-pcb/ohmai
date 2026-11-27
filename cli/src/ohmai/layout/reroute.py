@@ -121,6 +121,46 @@ def operations(board, index: dict, plan: dict, tag: str = "rr") -> list[dict]:
     return ops
 
 
+def validate_refs(board, index: dict, plan: dict) -> list[str]:
+    """Every reference a change list will carry must resolve on the board it is emitted against: each drop
+    matches exactly one existing straight segment / through via (by net + geometry), no copper is deleted
+    twice, and each moved footprint exists. Returns human-readable errors (empty = valid)."""
+    errs, seen = [], {}
+    for d in plan.get("drop") or []:
+        hit = _match(index, d)
+        where = d.get("at") or (d.get("from"), d.get("to"))
+        if hit is None:
+            errs.append(f"stale reference: no board copper matches {d['kind']} {d['net']} {where}")
+            continue
+        if hit["uuid"] in seen:
+            continue
+        seen[hit["uuid"]] = d
+    for m in plan.get("moves") or []:
+        if m.get("ref") not in board.footprints:
+            errs.append(f"stale reference: footprint {m.get('ref')!r} is not on the board")
+    return errs
+
+
+def reconcile_plan(index: dict, plan: dict) -> tuple[dict, list[dict]]:
+    """Drops that name copper this same plan adds (a via the via-stack moved, then moved again) cancel that add
+    instead of deleting board copper; drops that match neither the board nor the plan are removed and returned
+    (they named copper that never reached the board). Board drops are de-duplicated by uuid."""
+    out = {**plan, "drop": [], "add_tracks": list(plan.get("add_tracks") or []),
+           "add_vias": list(plan.get("add_vias") or [])}
+    stale, seen = [], set()
+    for d in plan.get("drop") or []:
+        hit = _match(index, d)
+        if hit is not None:
+            if hit["uuid"] not in seen:
+                seen.add(hit["uuid"])
+                out["drop"].append(d)
+            continue
+        if _drop_added(out, d):
+            continue
+        stale.append(d)
+    return out, stale
+
+
 # ---------------------------------------------------------------- local writer (--no-native)
 def write_local(src: Path, dst: Path, plan: dict, index: dict | None = None) -> Path:
     """Apply a plan to a copy of the board text (no refill, no DRC): deletes by uuid, appends nodes, moves parts."""
@@ -182,6 +222,11 @@ def apply_plan(cfg: dict, plan: dict, *, dry_run: bool = False, native: bool = T
     board = L.load(board_path)
     index = copper_index(board_path)
     out: dict = {"ok": False, "applied": False, "dry_run": dry_run, "native": native}
+    errs = validate_refs(board, index, plan)
+    if errs:
+        out["error"] = "; ".join(errs[:5]) + (f" (+{len(errs) - 5} more)" if len(errs) > 5 else "")
+        out["stale_refs"] = errs
+        return out
     try:
         ops = operations(board, index, plan, tag)
     except (ValueError, KeyError) as e:
@@ -1292,6 +1337,10 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
             plan["add_vias"] += list(cp.get("add_vias") or []) + extra_v
             added[net]["islands_after"] = n_after
             move_log.append({"net": net, "candidate": cand, "moves": mv})
+    plan, stale = reconcile_plan(index, plan)
+    rep["stale_refs_removed"] = [{k: d.get(k) for k in ("kind", "net", "at", "from", "to", "layer") if d.get(k)}
+                                 for d in stale]
+    rep["plan_errors"] = validate_refs(board, index, plan)
     per_net = []
     for n in nets:
         per_net.append({"net": n, "scope": "region window" if scope(n) else "board",
@@ -1313,7 +1362,7 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     rep["regressions"] = [p["net"] for p in per_net if p["islands_after"] > p["islands_before"]]
     rep["improved"] = [p["net"] for p in per_net if p["islands_after"] < p["islands_before"]]
     rep["copper_conflicts"] = copper_conflicts(cfg, b, plan["add_tracks"], plan["add_vias"])
-    rep["status"] = ("conflict" if rep["copper_conflicts"] else
+    rep["status"] = ("stale_refs" if rep["plan_errors"] else "conflict" if rep["copper_conflicts"] else
                      "regression" if rep["regressions"] else "connected" if all(p["islands_after"] <= 1 for p in per_net)
                      else "improved" if rep["improved"] else "unchanged")
     return rep
@@ -1497,6 +1546,10 @@ def format_text(rep: dict, res: dict | None = None) -> str:
                      f"{c['other_net'] or '<no net>'}" + (f" on {c['other_layer']}" if c.get("other_layer") else "")
                      + (f" ({c['other_pad']})" if c.get("other_pad") else "")
                      + f": {c['gap_mm']} mm < {c['clearance_mm']} mm ({c['why']})")
+    if rep.get("stale_refs_removed"):
+        lines.append(f"  dropped {len(rep['stale_refs_removed'])} stale ref(s) to copper that never reached the board")
+    for e in rep.get("plan_errors") or []:
+        lines.append(f"  plan error: {e}")
     lines.append(f"  status: {rep['status']}")
     if res is not None:
         if res.get("operations"):

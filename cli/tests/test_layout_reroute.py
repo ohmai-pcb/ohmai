@@ -769,3 +769,36 @@ def test_clamp_reserves_restored_whole_net_before_target_vias(tmp_path):
     assert reroute.copper_conflicts(cfg, tb, out["T"]["tracks"], out["T"]["vias"]) == []
     assert all((v["x"], v["y"]) != (110, 110) for v in out["T"]["vias"])
     assert out["T"]["islands_after"] == 1 and "T" not in cannot, out["T"]
+
+
+# ---------------------------------------------------------------- change-list refs at emit time
+def test_change_list_refs_are_validated_and_moved_via_refs_reconciled(tmp_path):
+    """A via the via-stack moved (fresh copper) and then moved again must cancel its own add, not become a
+    via.delete of copper that never reached the board; a ref matching nothing is refused at emit time."""
+    pcb = _walls_board(tmp_path)
+    cfg = _cfg(tmp_path, pcb)
+    board = L.load(pcb)
+    index = reroute.copper_index(pcb)
+    real = next(s for s in board.segments if s.net == "W1")
+    moved = {"net": "W1", "x": 109.5, "y": 110.0, "size": 0.45, "drill": 0.2}
+    plan = {"moves": [], "drop": [R_describe(real),
+                                  {"kind": "via", "net": "W1", "at": [109.5, 110.0], "size": 0.45, "drill": 0.2},
+                                  {"kind": "via", "net": "W1", "at": [109.9, 111.0], "size": 0.45, "drill": 0.2}],
+            "add_tracks": [], "add_vias": [moved, {"net": "W1", "x": 109.7, "y": 110.4, "size": 0.45, "drill": 0.2}]}
+    errs = reroute.validate_refs(board, index, plan)
+    assert len(errs) == 2 and all("stale reference" in e for e in errs), errs
+    res = reroute.apply_plan(cfg, plan, dry_run=True, native=False)
+    assert not res["ok"] and "stale reference" in res["error"] and "change_list" not in res, res
+    fixed, stale = reroute.reconcile_plan(index, plan)
+    assert [d["at"] for d in stale] == [[109.9, 111.0]]
+    assert moved not in fixed["add_vias"] and len(fixed["add_vias"]) == 1
+    assert reroute.validate_refs(board, index, fixed) == []
+    ops = reroute.operations(board, index, fixed)
+    assert [o["op"] for o in ops] == ["track.delete", "via.add"]
+    bad_move = {**fixed, "moves": [{"ref": "NOPE", "to": [110, 110]}]}
+    assert any("NOPE" in e for e in reroute.validate_refs(board, index, bad_move))
+
+
+def R_describe(o):
+    from ohmai.layout import rehome as R
+    return R.describe_obj(o)
