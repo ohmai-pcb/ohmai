@@ -124,6 +124,9 @@ Historical internal project names are anonymized aliases, not public repositorie
   `r180` / `r270`). apply-changes pre-checks the rotated courtyard against
   unmoved parts and reports each move's largest pad travel against the
   autonomy band, so a turn counts as a move.
+- New lint `ohmai check plane-layers` (phase 8): existing signal copper on a
+  declared `planes:` layer, per net in mm. WARN by default;
+  `checks.plane_layers.severity: fail` in `ohmai.yaml` makes it a FAIL.
 - Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
   `placement._rot_box`; now `placement.rot_box`).
 

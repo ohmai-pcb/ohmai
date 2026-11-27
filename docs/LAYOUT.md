@@ -311,6 +311,11 @@ Gate check: `ohmai check escape-plan` (phase 8, after `escape-room`) fails on an
 the parts in `escape_plan.refs`; it is skipped when the list is empty. Pins that already have
 copper count as escaped, so the check holds on a routed board too.
 
+Lint: `ohmai check plane-layers` (phase 8) lists existing signal copper on each declared plane layer
+(`planes:`, e.g. `GND: In1.Cu`) with per-net track mm. The router never adds signal copper there, but
+legacy tracks split the plane and block through vias. It is a WARN by default; set
+`checks: {plane_layers: {severity: fail}}` in `ohmai.yaml` to make it a FAIL.
+
 ```yaml
 escape_plan:
   refs: [U1, U3]          # parts the check covers (empty: check skipped)

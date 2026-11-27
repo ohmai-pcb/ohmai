@@ -85,6 +85,22 @@ def plane_layers(cfg: dict) -> set[str]:
     return {v for v in (cfg.get("planes") or {}).values() if isinstance(v, str)} - set(OUTER)
 
 
+def plane_signal_copper(cfg: dict, board) -> dict[str, dict[str, float]]:
+    """Existing copper of OTHER nets on each declared plane layer (`planes:`, e.g. GND=In1.Cu):
+    {layer: {net: track mm}}. Legacy signal tracks there split the plane and block through vias."""
+    out: dict[str, dict[str, float]] = {}
+    planes = cfg.get("planes") or {}
+    owner = {str(ly): str(n) for n, ly in planes.items()}
+    for s in getattr(board, "segments", []) or []:
+        ly = str(s.layer)
+        if ly not in owner or s.net == owner[ly]:
+            continue
+        mm = math.dist((s.x0, s.y0), (s.x1, s.y1))
+        row = out.setdefault(ly, {})
+        row[s.net or "<no net>"] = row.get(s.net or "<no net>", 0.0) + mm
+    return {ly: {n: round(v, 3) for n, v in sorted(row.items(), key=lambda kv: -kv[1])} for ly, row in out.items()}
+
+
 def layer_costs(cfg: dict, layers: list[str], board=None) -> dict[int, float]:
     """Per-layer step multiplier: outer layers 1.0, inner signal layers `inner.cost` (default 3, so the router
     prefers outer layers), `layer_cost` overrides any layer."""

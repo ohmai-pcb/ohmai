@@ -88,6 +88,7 @@ from ohmai.checks import (  # noqa: E402,F401
     passivempn,
     pinmap,
     placement,
+    planelayers,
     readability,
     rfq,
     schematic,
