@@ -71,6 +71,10 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
 6. **3D models (`ohmai kicad-libs models`)**:
    - Run `ohmai kicad-libs models` to fetch per-project `.step` models into `out/3dmodels/` and verify 3D body coverage
      before rendering 3D views for the gate.
+   - Project-local models (`${KIPRJMOD}/...`, absolute or other-variable paths) are never downloaded or replaced by a
+     generated body. Official file names missing from the pinned model set are mapped to the existing equivalent (listed as
+     `substituted_models`; `kicad.model_synonyms` in `ohmai.yaml` adds more). Read the `unresolved_models` report
+     (printed as `UNRESOLVED`) and fix or accept each entry before the 3D render.
 7. **Pre-review self-audit (`layout_checklist`) & `ohmai check layout --gate`**:
    - Every item in `layout_checklist:` across `parts/constraints/*.yaml` and `hardware/layout.yaml` must be verified
      (`verified: true` with evidence, plus automated `critical_loops` and `keepouts`) before `ohmai review start layout`

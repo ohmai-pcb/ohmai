@@ -11,6 +11,12 @@ Historical internal project names are anonymized aliases, not public repositorie
   evidence file>` or a decision id `D-NNN` besides commit hashes. Projects without the flag still require
   resolvable commit hashes; unresolvable hashes now say which formats are accepted. Templates, AGENTS.md, the
   skill and phase docs no longer assume history survives a release.
+- `ohmai kicad-libs models`: skips project-local model paths (`${KIPRJMOD}/...`, absolute, other variables) instead of
+  requesting them upstream and writing dummy bodies (no literal `${KIPRJMOD}` folder; stray ones from older runs
+  that hold only generated bodies are removed); footprints with a model path are no longer skipped as copper-only
+  features because of their reference prefix (e.g. a pin header named `JP1`); a synonym map covers official names
+  absent from the pinned 9.0.9.1 set (plus `kicad.model_synonyms`); the manifest and CLI report
+  `project_local_models`, `substituted_models` and `unresolved_models`.
 
 ## 0.2.0 (unreleased)
 

@@ -31,6 +31,83 @@ PACKAGES3D_RAW_URL = (
 )
 DUMMY_STEP_MARKER = "OHMAI_DUMMY_STEP_BLOCK"
 
+# Official model variables: a model path under one of these is looked up in kicad-packages3D at the pinned tag.
+_OFFICIAL_VAR = re.compile(r"^\$[{(](?:KICAD\d*_3DMODEL_DIR|KISYS3DMOD)[})]/")
+_ANY_VAR = re.compile(r"\$[{(]([A-Za-z_][A-Za-z0-9_]*)[})]")
+
+# Official model file names that the footprint library references but the pinned kicad-packages3D set does not
+# contain, with the name that does exist there (verified against tag 9.0.9.1). `approximate` marks a model of the
+# same package family whose exposed-pad or pitch differs a little from the footprint (body size matches), so the
+# substitution is reported. Extend per project with `kicad.model_synonyms: {<missing rel path>: <existing rel path>}`
+# in ohmai.yaml. Entries are model paths relative to the 3D model dir.
+MODEL_SYNONYMS: dict[str, dict[str, Any]] = {
+    "Package_SO.3dshapes/VSSOP-10_3x3mm_P0.5mm.step": {
+        "to": "Package_SO.3dshapes/MSOP-10_3x3mm_P0.5mm.step", "approximate": False,
+        "note": "VSSOP-10 3x3 P0.5 is the JEDEC MO-187 package KiCad names MSOP-10"},
+    "Package_DFN_QFN.3dshapes/VQFN-32-1EP_4x4mm_P0.4mm_EP2.8x2.8mm.step": {
+        "to": "Package_DFN_QFN.3dshapes/QFN-32-1EP_4x4mm_P0.4mm_EP2.9x2.9mm.step", "approximate": True,
+        "note": "same 4x4 mm body and 0.4 mm pitch; exposed pad 2.9 instead of 2.8 mm (hidden under the body)"},
+}
+# Official names with no equivalent in the pinned set (checked against 9.0.9.1): never substituted automatically,
+# reported with this reason when the model is missing.
+NO_OFFICIAL_MODEL: dict[str, str] = {
+    "Package_DFN_QFN.3dshapes/WQFN-14-1EP_2.5x2.5mm_P0.5mm_EP1.45x1.45mm.step":
+        "no 14-pin 2.5x2.5 mm WQFN model in the official set",
+    "Package_DFN_QFN.3dshapes/QFN-28_4x4mm_P0.5mm.step":
+        "no 4x4 mm P0.5 QFN-28 in the official set (QFN-28 4x4 exists only at 0.4 mm pitch, a different pad layout)",
+    "Connector_USB.3dshapes/USB_C_Receptacle_HRO_TYPE-C-31-M-12.step":
+        "the HRO TYPE-C-31-M-12 receptacle has no official 3D model",
+}
+
+
+def classify_model_path(raw: str) -> tuple[str, str]:
+    """('official', <path relative to the 3D model dir>) or ('project', <raw path>).
+
+    Official: under ${KICADn_3DMODEL_DIR} / ${KISYS3DMOD}, or a bare `<Lib>.3dshapes/<name>` relative path.
+    Everything else (${KIPRJMOD}/..., any other variable, absolute and other relative paths) is project-local:
+    it is never downloaded from upstream and never replaced by a generated body."""
+    m = _OFFICIAL_VAR.match(raw)
+    if m:
+        return "official", raw[m.end():]
+    if not _ANY_VAR.search(raw) and not raw.startswith(("/", "~", ".")) and not re.match(r"^[A-Za-z]:[\\/]", raw):
+        if raw.split("/", 1)[0].endswith(".3dshapes"):
+            return "official", raw
+    return "project", raw
+
+
+def resolve_model_path(project: Project, raw: str) -> Path | None:
+    """Resolve a model path to a file: `${KIPRJMOD}` is the project root, other variables come from the
+    environment (KiCad's 3D model dir variables fall back to the project's out/3dmodels). None if a variable
+    is undefined."""
+    unresolved = False
+
+    def sub(m: re.Match) -> str:
+        nonlocal unresolved
+        name = m.group(1)
+        if name == "KIPRJMOD":
+            return str(project.root)
+        if re.fullmatch(r"KICAD\d*_3DMODEL_DIR|KISYS3DMOD", name):
+            return os.environ.get(name) or str(project_models_dir(project))
+        val = os.environ.get(name)
+        if val is None:
+            unresolved = True
+            return m.group(0)
+        return val
+
+    out = _ANY_VAR.sub(sub, raw)
+    if unresolved:
+        return None
+    pth = Path(os.path.expanduser(out))
+    return pth if pth.is_absolute() else project.root / pth
+
+
+def _synonym_for(project: Project, rel: str) -> dict[str, Any] | None:
+    cfg = project.config.get("kicad", {}) if isinstance(project.config, dict) else {}
+    extra = cfg.get("model_synonyms") if isinstance(cfg, dict) else None
+    if isinstance(extra, dict) and isinstance(extra.get(rel), str):
+        return {"to": extra[rel], "approximate": True, "note": "project kicad.model_synonyms"}
+    return MODEL_SYNONYMS.get(rel)
+
 
 def project_models_dir(project: Project) -> Path:
     return project.out / "3dmodels"
@@ -417,6 +494,19 @@ def _fetch_official_step(tag: str, rel_path: str, dest: Path) -> bool:
         return False
 
 
+def _remove_stray_variable_dirs(out_dir: Path) -> None:
+    """Older versions created a literal `${KIPRJMOD}` (or other `${VAR}`) folder here from project-local model
+    paths. Remove such a folder when it holds nothing but generated dummy bodies."""
+    import shutil
+
+    for d in out_dir.glob("$*"):
+        if not d.is_dir() or not _ANY_VAR.search(d.name):
+            continue
+        files = [f for f in d.rglob("*") if f.is_file()]
+        if all(DUMMY_STEP_MARKER in f.read_text(errors="ignore")[:2048] for f in files):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def sync_project_models(
     project: Project,
     *,
@@ -432,6 +522,7 @@ def sync_project_models(
     out_dir = project_models_dir(project)
     out_dir.mkdir(parents=True, exist_ok=True)
     os.environ["KICAD9_3DMODEL_DIR"] = str(out_dir)
+    _remove_stray_variable_dirs(out_dir)
 
     pcb_text = pcb_path.read_text()
     root = parse(pcb_text)
@@ -452,14 +543,13 @@ def sync_project_models(
 
         models = find(fp, "model")
         model_rel = None
+        local_model = None
         if models and len(models[0]) > 1:
-            raw_path = str(models[0][1])
-            for prefix in ("${KICAD9_3DMODEL_DIR}/", "${KICAD8_3DMODEL_DIR}/", "${KISYS3DMOD}/"):
-                if raw_path.startswith(prefix):
-                    model_rel = raw_path[len(prefix) :]
-                    break
-            if model_rel is None:
-                model_rel = raw_path
+            kind, val_path = classify_model_path(str(models[0][1]))
+            if kind == "official":
+                model_rel = val_path
+            else:
+                local_model = val_path
 
         entry = by_fp.get(fp_id)
         if entry is None:
@@ -469,6 +559,7 @@ def sync_project_models(
                 "refs": [],
                 "value_sample": val,
                 "referenced_model": model_rel,
+                "local_model": local_model,
                 "bbox_kicad_mm": {
                     "xmin": round(xmin, 3),
                     "xmax": round(xmax, 3),
@@ -486,6 +577,9 @@ def sync_project_models(
     fetched_official: list[dict[str, Any]] = []
     flagged_missing: list[dict[str, Any]] = []
     bare_copper: list[dict[str, Any]] = []
+    project_local: list[dict[str, Any]] = []
+    substituted: list[dict[str, Any]] = []
+    unresolved: list[dict[str, Any]] = []
 
     for fp_id, info in sorted(by_fp.items()):
         refs = sorted(info["refs"], key=lambda r: (re.sub(r"\d+", "", r), int(re.findall(r"\d+", r)[0]) if re.findall(r"\d+", r) else 0))
@@ -493,7 +587,19 @@ def sync_project_models(
         model_rel = info["referenced_model"]
         bbox = info["bbox_kicad_mm"]
 
-        if is_non_component_footprint(fp_id, first_ref):
+        if info.get("local_model"):
+            # project-local model (${KIPRJMOD}/..., absolute, other variables): never fetched or replaced
+            resolved = resolve_model_path(project, info["local_model"])
+            exists = bool(resolved and resolved.is_file())
+            shown = info["local_model"]
+            project_local.append({"footprint": fp_id, "refs": refs, "count": len(refs), "model": shown,
+                                  "exists": exists, "status": "project_local"})
+            if not exists:
+                unresolved.append({"footprint": fp_id, "refs": refs, "model": shown, "kind": "project_local_missing",
+                                   "reason": "project-local model file not found (not fetched, no body generated)"})
+            continue
+
+        if is_non_component_footprint(fp_id, first_ref) and not model_rel:
             bare_copper.append(
                 {
                     "footprint": fp_id,
@@ -506,7 +612,9 @@ def sync_project_models(
 
         if model_rel:
             dest = out_dir / model_rel
-            if _fetch_official_step(tag, model_rel, dest):
+            syn = _synonym_for(project, model_rel)
+            cached_syn = bool(syn) and _is_existing_official_step(dest)   # substituted by an earlier run
+            if not cached_syn and _fetch_official_step(tag, model_rel, dest):
                 fetched_official.append(
                     {
                         "footprint": fp_id,
@@ -518,7 +626,31 @@ def sync_project_models(
                     }
                 )
                 continue
+            if syn and (cached_syn or _fetch_official_step(tag, syn["to"], dest)):
+                fetched_official.append(
+                    {
+                        "footprint": fp_id,
+                        "refs": refs,
+                        "count": len(refs),
+                        "model_rel": model_rel,
+                        "size_bytes": dest.stat().st_size,
+                        "status": "fetched_official_synonym",
+                        "substituted_with": syn["to"],
+                        "approximate": bool(syn.get("approximate")),
+                        "note": syn.get("note", ""),
+                    }
+                )
+                substituted.append({"footprint": fp_id, "refs": refs, "model": model_rel, "used": syn["to"],
+                                    "approximate": bool(syn.get("approximate")), "note": syn.get("note", "")})
+                continue
+            if is_non_component_footprint(fp_id, first_ref):
+                # a copper-only feature whose model path does not exist upstream: no body to generate
+                bare_copper.append({"footprint": fp_id, "refs": refs, "count": len(refs),
+                                    "status": "bare_copper_feature"})
+                continue
             reason = f"referenced `{model_rel}` returned 404 in kicad-packages3D@{tag}"
+            if model_rel in NO_OFFICIAL_MODEL:
+                reason += f" ({NO_OFFICIAL_MODEL[model_rel]})"
             flag_type = "missing_upstream_step"
             target_rel = model_rel
         else:
@@ -548,6 +680,9 @@ def sync_project_models(
             )
             dest.write_text(step_txt)
 
+        unresolved.append({"footprint": fp_id, "refs": refs, "model": model_rel or target_rel, "kind": flag_type,
+                           "reason": reason,
+                           "replacement": "generated dummy body" if dummy_missing else "none (--no-dummy)"})
         flagged_missing.append(
             {
                 "footprint": fp_id,
@@ -585,6 +720,9 @@ def sync_project_models(
         "fetched_official": fetched_official,
         "flagged_missing": flagged_missing,
         "bare_copper_features": bare_copper,
+        "project_local_models": project_local,
+        "substituted_models": substituted,
+        "unresolved_models": unresolved,
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest

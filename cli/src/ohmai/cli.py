@@ -276,6 +276,17 @@ def cmd_kicad_libs(a) -> int:
                 f"[{item['flag']}: {item['reason']}] -> "
                 f"dummy {dims['dx']:.2f}x{dims['dy']:.2f}x{dims['dz']:.2f} mm ({item['dummy_model_rel']})"
             )
+        for item in manifest.get("substituted_models", []):
+            print(f"  SUBST   {item['footprint']} ({len(item['refs'])}x): "
+                  f"{item['model']} -> {item['used']}" + (" [approximate]" if item["approximate"] else ""))
+        for item in manifest.get("project_local_models", []):
+            print(f"  LOCAL   {item['footprint']} ({item['count']}x): {item['model']} "
+                  f"({'present' if item['exists'] else 'MISSING'}; project-local, not fetched)")
+        if manifest.get("unresolved_models"):
+            print(f"unresolved 3D models: {len(manifest['unresolved_models'])}")
+            for item in manifest["unresolved_models"]:
+                print(f"  UNRESOLVED {item['footprint']} ({', '.join(item['refs'])}): {item['model']} "
+                      f"[{item['kind']}: {item['reason']}]")
         if stage:
             print(f"staged PCB with injected dummy model refs -> {stage}")
         return 0
