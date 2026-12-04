@@ -70,12 +70,18 @@ phase guide. Skill installation alone does not enable ERC/DRC.
   are never committed. They live in CI artifacts and releases.
 - Never push tags or force-push without the owner's say-so.
 
-## Anonymity & clean-repo hygiene (`anonymous: true` in `ohmai.yaml`)
+## Anonymity & clean-repo hygiene (`anonymous: true` in `ohmai.yaml`, default `false`)
 - **Role labels only**: Refer to the human project owner as `owner` (never personal names, handles, emails, or street addresses) and reviewers by role (`reviewer-a`, `reviewer-b`; review files `reviews/<phase>/reviewer-a.md` and `reviews/<phase>/owner.md`).
 - **Neutral trailers & git identity**: Use a GitHub `noreply` or generic bot email in git commits (never `@localhost`), and set `instructions=ohmai-skill <version>` in `OhmAI-Author:` trailers rather than internal runtime prompt names.
 - **Repo-relative paths**: Never write machine-local absolute paths (`/Users/...`, `/home/...`, `/workspace/...`, `/tmp/...`) or local worktree/venv names in tracked files or commit messages.
 - **Date-only & neutral prose**: Use `YYYY-MM-DD` dates without `HH:MM` timestamps, and paraphrase owner decisions in neutral specification prose instead of quoting chat messages verbatim.
 - **No cross-project leakage**: Never reference unrelated projects or files outside this repository.
+- **Review references without history**: A public repo may be released as a fresh single commit, so commit hashes
+  can stop resolving. With `anonymous: true` the review gate accepts, in the `resolutions.md` Ref column (for
+  `fixed` / `fixed-post-review`) and in an optional reviewer-file `head:` field, either a commit hash,
+  `YYYY-MM-DD <repo-relative evidence file>` (the file must exist, e.g. `2026-12-04 reviews/evidence/x.md`), or a
+  decision id `D-NNN` (must have a row in `docs/decisions.md`). Prefer an evidence file or `D-NNN` over a hash in
+  anonymous projects. Without `anonymous: true`, Ref must be a real commit hash that resolves.
 
 ## Tools
 - `ohmai status` shows the phase and open questions. `ohmai check current` runs the current phase's checks.

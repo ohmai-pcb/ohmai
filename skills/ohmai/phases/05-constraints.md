@@ -33,6 +33,7 @@ Branch `phase/constraints`. Check `ohmai check constraints`.
 2. The reviewer checks **every line against the datasheet page** and writes `reviews/constraints/<name>.md`.
 3. Resolve every issue in `reviews/constraints/resolutions.md`; after fixes, re-run `ohmai review start` and
    get a re-verification. `ohmai check constraints` (incl. `review:constraints`) must pass.
+  Ref = a commit hash; with `anonymous: true` in `ohmai.yaml` (public repos that may ship as a fresh single commit) also `YYYY-MM-DD <repo-relative evidence file>` or `D-NNN`. Do not assume git history survives a release.
 4. The owner approves; then each file gets `review.status: reviewed` with reviewer and date.
 5. Once the approval is recorded, continue straight into phase 6 (SKILL.md section 3, step 6). Do not wait for another message.
 

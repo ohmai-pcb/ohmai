@@ -89,7 +89,7 @@ Record the owner's visual sign-off in `hardware/layout.yaml` (`layout_checklist`
 ## Independent review
 Before the gate: `ohmai review start layout` (automatically runs the pre-review `placement` & `layout_checklist`
 self-audit), get an independent review at the highest feasible level (skill section 3a), resolve every finding in
-`reviews/layout/resolutions.md`; `ohmai check review:layout` must pass.
+`reviews/layout/resolutions.md`; `ohmai check review:layout` must pass. Ref = a commit hash; with `anonymous: true` in `ohmai.yaml` (public repos that may ship as a fresh single commit) also `YYYY-MM-DD <repo-relative evidence file>` or `D-NNN`. Do not assume git history survives a release.
 
 If this gate's `min_independence` cannot be met, try every better level first and document why each was not
 available; only then ask the owner for a waiver (`accepted_independence`, skill section 3a, docs/REVIEWS.md).

@@ -33,7 +33,7 @@ The owner signs off the results and the manual. rev-B, if needed, starts again a
 
 ## Independent review
 Before the gate: `ohmai review start bringup`, get an independent review at the highest feasible level (skill
-section 3a), resolve every finding in `reviews/bringup/resolutions.md`; `ohmai check review:bringup` must pass.
+section 3a), resolve every finding in `reviews/bringup/resolutions.md`; `ohmai check review:bringup` must pass. Ref = a commit hash; with `anonymous: true` in `ohmai.yaml` (public repos that may ship as a fresh single commit) also `YYYY-MM-DD <repo-relative evidence file>` or `D-NNN`. Do not assume git history survives a release.
 This gate has `require_kind: human`: at least one review must be by a human (`kind: human` header, current
 `files_hash`) who did not author the plan/manual. The owner may sign off (agents authored the work). An agent
 review can add findings but never replaces the human sign-off; you never write the human's review for them.

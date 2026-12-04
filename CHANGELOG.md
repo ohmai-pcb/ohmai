@@ -4,6 +4,14 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
+## Unreleased
+
+- Review gate references without git history: with `anonymous: true` in `ohmai.yaml`, the `resolutions.md` Ref
+  column (`fixed`, `fixed-post-review`) and an optional reviewer-file `head:` accept `YYYY-MM-DD <repo-relative
+  evidence file>` or a decision id `D-NNN` besides commit hashes. Projects without the flag still require
+  resolvable commit hashes; unresolvable hashes now say which formats are accepted. Templates, AGENTS.md, the
+  skill and phase docs no longer assume history survives a release.
+
 ## 0.2.0 (unreleased)
 
 The `v0.2.0` tag is created at release; until then the install lines that pin `@v0.2.0` do not resolve.

@@ -37,7 +37,7 @@ The owner approves `docs/safety.md` (markets, acts, required warnings). Parts se
 
 ## Independent review
 Before the gate: `ohmai review start safety`, get an independent review at the highest feasible level (skill
-section 3a), resolve every finding in `reviews/safety/resolutions.md`; `ohmai check review:safety` must pass.
+section 3a), resolve every finding in `reviews/safety/resolutions.md`; `ohmai check review:safety` must pass. Ref = a commit hash; with `anonymous: true` in `ohmai.yaml` (public repos that may ship as a fresh single commit) also `YYYY-MM-DD <repo-relative evidence file>` or `D-NNN`. Do not assume git history survives a release.
 
 If this gate's `min_independence` cannot be met, try every better level first and document why each was not
 available; only then ask the owner for a waiver (`accepted_independence`, skill section 3a, docs/REVIEWS.md).

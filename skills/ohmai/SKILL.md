@@ -255,9 +255,14 @@ Details: `docs/REVIEWS.md` in OhmAI. Configured per gate in `ohmai.yaml` → `re
    A gate with `require_kind: human` (bring-up) also needs a review file from a `kind: human` reviewer who did not
    author the files (the owner may sign when agents authored them); an agent review alone FAILs it.
 4. The reviewer reports, never edits. You answer each finding in `reviews/<phase>/resolutions.md`
-   (`fixed` + commit, or `accepted` by the owner with a reason). After fixes, re-run `ohmai review start`
+   (`fixed` + Ref, or `accepted` by the owner with a reason). Ref is a commit hash that resolves in this
+   repository. With `anonymous: true` in `ohmai.yaml` (a public repo may ship as a fresh single commit, so
+   never assume history survives) Ref may also be `YYYY-MM-DD <repo-relative evidence file>` (the file must
+   exist) or a decision id `D-NNN` (must be in `docs/decisions.md`). Without that flag only real, resolvable
+   commit hashes are accepted. A reviewer file may record the reviewed state in an optional `head:` field
+   (same formats; an unresolvable one WARNs). After fixes, re-run `ohmai review start`
    and get the reviewer to re-verify (new `files_hash`). Exception: a fix the reviewer asked for in its own
-   `[nit]` issue (citation label, typo) may be applied after the review as `fixed-post-review` + commit;
+   `[nit]` issue (citation label, typo) may be applied after the review as `fixed-post-review` + Ref (same formats);
    change nothing else in scope, or the re-verification is needed again.
 5. `ohmai check review:<phase>` must pass before you ask for the gate. Report the achieved independence
    level in the gate summary.

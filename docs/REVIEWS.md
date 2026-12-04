@@ -31,13 +31,13 @@ works with any agent (Cursor, Claude Code, others), any model vendor, or a human
    `vendor`, `model`, `instructions`, `independence` 1-4, `independence_note`, `files_hash`, `date`) and
    a table `| ID | File | Verdict | Finding | Cite |` with at least one row per file in scope; verdict
    `OK`, `issue` or `question`, with page citations.
-4. The author answers every finding in `resolutions.md`: `fixed` + commit hash, `accepted` (By = owner,
+4. The author answers every finding in `resolutions.md`: `fixed` + Ref (a commit hash; see "References" below), `accepted` (By = owner,
    Reason), `answered` (questions) or `pending` (By = owner: an open owner decision; WARNs on a
    question, blocks on an issue). Fixes change the files, so the author re-runs `ohmai review start`
    (the brief lists the changed files) and the reviewer re-verifies and updates `files_hash`. For a
    trivial change the owner may instead list the new hash under `accepted_changes` (WARNs).
    Reviewer-requested nits: when the reviewer's own `issue` row says `[nit]` (e.g. a citation label), the
-   author may fix it after the review and resolve it as `fixed-post-review` + commit. The files named in
+   author may fix it after the review and resolve it as `fixed-post-review` + Ref (same formats as `fixed`). The files named in
    those nit rows may then differ from the reviewed hash without a re-verification (WARN); any other changed
    file still FAILs. The check compares per-file hashes from the brief the reviewer used (the brief keeps
    earlier per-file hashes under `history:`, so `ohmai review start` can be re-run safely).
@@ -47,6 +47,21 @@ works with any agent (Cursor, Claude Code, others), any model vendor, or a human
    The brief's "Changed since" list is computed against the brief the latest reviewer checked (their
    `files_hash`), not the previously generated brief.
 5. `ohmai check review:<phase>` (part of `ohmai check <phase>`) must pass before the gate.
+
+## References: commit hashes, or evidence/decision ids in anonymous repos
+The Ref column of `resolutions.md` (resolutions `fixed` and `fixed-post-review`) and the optional reviewer-file
+`head:` header field point at the state that resolves a finding or was reviewed.
+
+| `ohmai.yaml` | accepted | otherwise |
+|---|---|---|
+| `anonymous` absent or `false` | a git commit hash that resolves in the repository (as before) | FAIL; the error mentions that `anonymous: true` enables the alternatives |
+| `anonymous: true` | a commit hash (still validated when git can resolve it), **or** `YYYY-MM-DD <repo-relative evidence file>` (valid date; the file must exist; no absolute path or `..`), **or** a decision id `D-NNN` (must have a row or heading in `docs/decisions.md` when that log exists) | FAIL; the error lists these formats |
+
+Use the alternatives for public releases that ship as a fresh single commit: hashes from the private history
+no longer resolve there, and a project must not assume history survives. Example rows:
+`| F3 | reviewer-a | fixed | 2026-12-04 reviews/evidence/f3-after.md | author | |` and
+`| F4 | reviewer-a | fixed | D-017 | author | |`. `head:` is advisory metadata (not required by the gate):
+when present and not valid, the check WARNs with the same message.
 
 ## Owner independence waiver (last resort: one review, one gate, one hash)
 When a gate's `min_independence` cannot be met, the agent **first works down the priority list** (1 different

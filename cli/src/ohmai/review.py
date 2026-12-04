@@ -375,6 +375,77 @@ def commit_exists(project: Project, ref: str) -> bool | None:
         return None
 
 
+# ---------- references (resolutions Ref column, reviewer `head:`) ----------
+
+_DATE_REF = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(\S.*)$")
+_DEC_REF = re.compile(r"^D-\d{3}$")
+
+
+_REF_NOTE = ("Ref must be a resolvable commit hash (set `anonymous: true` in ohmai.yaml to also accept\n"
+             "`YYYY-MM-DD <repo-relative evidence file>` or a decision id `D-NNN`).\n")
+_REF_NOTE_ANON = ("Ref (`anonymous: true`): a commit hash, `YYYY-MM-DD <repo-relative evidence file>` (the file must\n"
+                  "exist) or a decision id `D-NNN` (recorded in docs/decisions.md). Do not assume git history\n"
+                  "survives a public release.\n")
+
+
+def is_anonymous(project: Project) -> bool:
+    """`anonymous: true` in ohmai.yaml (public / anonymous repository mode)."""
+    v = project.config.get("anonymous") if isinstance(project.config, dict) else None
+    return v is True or (isinstance(v, str) and v.strip().lower() == "true")
+
+
+def _decision_ids(project: Project) -> set[str] | None:
+    from ohmai.checks.decisions import ENTRY
+
+    log = project.root / "docs" / "decisions.md"
+    if not log.is_file():
+        return None
+    return set(ENTRY.findall(log.read_text(encoding="utf-8", errors="replace")))
+
+
+def check_ref(project: Project, ref: str, *, anonymous: bool | None = None) -> tuple[str | None, str]:
+    """Validate one reference. Returns (error or None, kind) with kind in commit|evidence|decision|invalid.
+
+    A commit hash is always accepted and is verified against git when it resolves. The non-commit forms
+    (`YYYY-MM-DD <evidence file>`, `D-NNN`) are accepted ONLY when `anonymous: true` is set in ohmai.yaml, for
+    public releases that ship as a fresh single commit whose earlier hashes cannot resolve. The error text
+    names the accepted formats."""
+    anon = is_anonymous(project) if anonymous is None else anonymous
+    ref = (ref or "").strip().strip("`").strip()
+    hint_off = ("; set `anonymous: true` in ohmai.yaml to also accept `YYYY-MM-DD <repo-relative evidence file>` "
+                "or a decision id `D-NNN` (for repos without commit history)")
+    hint_on = ("; accepted formats: a commit hash, `YYYY-MM-DD <repo-relative evidence file>`, or a decision "
+               "id `D-NNN`")
+    if not ref:
+        return "empty reference" + (hint_on if anon else hint_off), "invalid"
+    if _HEX.match(ref):
+        if commit_exists(project, ref) is False:
+            return (f"commit {ref} not found (history may have been squashed or rewritten)"
+                    + (hint_on if anon else hint_off)), "invalid"
+        return None, "commit"
+    if not anon:
+        return f"'{ref}' is not a commit hash" + hint_off, "invalid"
+    m = _DATE_REF.match(ref)
+    if m:
+        try:
+            _dt.date.fromisoformat(m.group(1))
+        except ValueError:
+            return f"'{ref}': invalid date {m.group(1)}" + hint_on, "invalid"
+        rel = m.group(2).strip().strip("`")
+        pth = Path(rel)
+        if pth.is_absolute() or ".." in pth.parts or rel.startswith("~"):
+            return f"'{ref}': evidence path must be repo-relative (no absolute path, no '..')", "invalid"
+        if not (project.root / pth).is_file():
+            return f"'{ref}': evidence file {rel} does not exist in the repository", "invalid"
+        return None, "evidence"
+    if _DEC_REF.match(ref):
+        have = _decision_ids(project)
+        if have is not None and ref not in have:
+            return f"decision {ref} has no entry in docs/decisions.md", "invalid"
+        return None, "decision"
+    return f"'{ref}' is not a valid reference" + hint_on, "invalid"
+
+
 # ---------- brief ----------
 
 def _identity_line(a: dict) -> str:
@@ -503,7 +574,7 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
           "- One row at least per file in scope; `Verdict` is `OK`, `issue` or `question`.",
           "- `files_hash` must be the hash above; if the files change, the author regenerates this brief and you",
           "  re-verify and update your hash.",
-          f"- The author answers every issue in `reviews/{phase}/resolutions.md` (`fixed` + commit, or `accepted`",
+          f"- The author answers every issue in `reviews/{phase}/resolutions.md` (`fixed` + Ref, or `accepted`",
           "  by the owner with a reason). You do not write resolutions."]
     if gate.note:
         L += ["", "## Note", gate.note]
@@ -519,7 +590,8 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
             f"# Resolutions: phase `{phase}` review findings\n\n"
             "Resolution: `fixed` (Ref = commit hash), `accepted` (By = owner, Reason required), `answered` (questions)\n"
             "`pending` (By = owner; an open owner decision), or `fixed-post-review` (Ref = commit; only for the\n"
-            "reviewer's own [nit] issues: the files they name may change after the review without re-verification).\n\n"
+            "reviewer's own [nit] issues: the files they name may change after the review without re-verification).\n"
+            + (_REF_NOTE_ANON if is_anonymous(project) else _REF_NOTE) + "\n"
             "| ID | Reviewer | Resolution | Ref | By | Reason |\n|----|----------|------------|-----|----|--------|\n",
             encoding="utf-8")
     pack(project, phase, files)

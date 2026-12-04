@@ -33,7 +33,7 @@ def _post_review_ok(project, phase, r, rp, who, cur, nit_files, res_rows, errs, 
             continue
         fid = row.get("id", "").strip()
         ref = (row.get("ref") or "").strip("` ")
-        if fid in nit_files and rv._HEX.match(ref) and rv.commit_exists(project, ref) is not False:
+        if fid in nit_files and rv.check_ref(project, ref)[0] is None:
             allowed |= nit_files[fid]
     meta = {k for k in changed - allowed if k in base and rv.metadata_only_change(project, k, base[k])}
     rest = sorted(changed - allowed - meta)
@@ -109,6 +109,11 @@ def check_review(project: Project, phase_name: str | None) -> Result:
             errs += [f"{rp}: {e}" for e in r.errors]
             continue
         ok = True
+        head_ref = str(r.header.get("head") or "").strip()
+        if head_ref:   # optional: the repository state the reviewer looked at (same reference formats as Ref)
+            herr, _hk = rv.check_ref(project, head_ref)
+            if herr:
+                warns.append(f"{rp}: head: {herr}")
         for a in auths:
             if rv.same_identity(r.header, a):
                 errs.append(f"{rp}: reviewer identity matches author '{a.get('name')}' (not independent)")
@@ -206,18 +211,16 @@ def check_review(project: Project, phase_name: str | None) -> Result:
             continue
         if kind in ("fixed", rv.POST_REVIEW):
             ref = (res.get("ref") or "").strip("` ")
-            if not rv._HEX.match(ref):
-                errs.append(f"{label}: 'fixed' needs a commit hash in Ref")
-                open_issues += 1
-            elif rv.commit_exists(project, ref) is False:
-                errs.append(f"{label}: commit {ref} not found")
+            err, _kind = rv.check_ref(project, ref)
+            if err:
+                errs.append(f"{label}: '{kind}' needs a valid Ref: {err}")
                 open_issues += 1
         elif kind == "accepted":
             if (res.get("by") or "").strip().lower() != "owner" or not (res.get("reason") or "").strip():
                 errs.append(f"{label}: 'accepted' needs By = owner and a Reason")
                 open_issues += 1
         else:
-            errs.append(f"{label}: issue has no resolution (fixed + commit, or accepted by owner with reason)")
+            errs.append(f"{label}: issue has no resolution (fixed + Ref, or accepted by owner with reason)")
             open_issues += 1
     summary = (f"{phase}: {valid}/{gate.required} review(s), {len(findings)} finding(s), "
                f"{open_issues} unresolved issue(s)")
