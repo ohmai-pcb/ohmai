@@ -27,8 +27,8 @@ def mproj(tmp_path, monkeypatch):
     assert main(["new", str(d), "--idea", "x", "--no-git"]) == 0
     monkeypatch.chdir(d)
     p = find_project(d)
-    (p.root / "lib" / "Local.3dshapes").mkdir(parents=True)
-    (p.root / "lib" / "Local.3dshapes" / "have.step").write_text(OFFICIAL)
+    (p.pcb.parent / "lib" / "Local.3dshapes").mkdir(parents=True)
+    (p.pcb.parent / "lib" / "Local.3dshapes" / "have.step").write_text(OFFICIAL)
     body = "".join([
         _fp("Local:HAVE", "U1", "${KIPRJMOD}/lib/Local.3dshapes/have.step"),
         _fp("Local:LOST", "U2", "${KIPRJMOD}/lib/Local.3dshapes/lost.step"),
@@ -90,7 +90,7 @@ def test_project_local_models_are_skipped(mproj, fake_net):
     unresolved = {x["footprint"]: x for x in m["unresolved_models"]}
     assert unresolved["Local:LOST"]["kind"] == "project_local_missing"
     assert "Local:HAVE" not in unresolved
-    assert not (out / "lib").exists()
+    assert not (out / "lib").exists() and not (mproj.pcb.parent / "lib" / "Local.3dshapes" / "lost.step").exists()
 
 
 def test_stray_variable_folder_from_old_versions_removed(mproj, fake_net):

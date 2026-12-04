@@ -75,6 +75,12 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
      generated body. Official file names missing from the pinned model set are mapped to the existing equivalent (listed as
      `substituted_models`; `kicad.model_synonyms` in `ohmai.yaml` adds more). Read the `unresolved_models` report
      (printed as `UNRESOLVED`) and fix or accept each entry before the 3D render.
+   - `ohmai check 3d-models` lists board and project-library footprints whose 3D model entry is missing or does not
+     resolve (`${KIPRJMOD}` = the KiCad project dir, `${KICAD9_3DMODEL_DIR}` = `out/3dmodels`). `ohmai kicad-libs
+     import|fetch` always ships a model: when the source has none (or lacks the file) a parametric box from the
+     footprint's fab/courtyard/pad extents and a package height is written to `hardware/lib/<lib>.3dshapes/` and
+     referenced by the footprint (recorded as `generated_models` in `lib/manifest.yaml`). Replace it with the
+     manufacturer's STEP when you have one.
 7. **Pre-review self-audit (`layout_checklist`) & `ohmai check layout --gate`**:
    - Every item in `layout_checklist:` across `parts/constraints/*.yaml` and `hardware/layout.yaml` must be verified
      (`verified: true` with evidence, plus automated `critical_loops` and `keepouts`) before `ohmai review start layout`

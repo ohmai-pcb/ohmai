@@ -84,6 +84,7 @@ from ohmai.checks import (  # noqa: E402,F401
     librefs,
     manual,
     mcubudget,
+    models3d,
     passivempn,
     pinmap,
     placement,

@@ -17,6 +17,9 @@ Historical internal project names are anonymized aliases, not public repositorie
   features because of their reference prefix (e.g. a pin header named `JP1`); a synonym map covers official names
   absent from the pinned 9.0.9.1 set (plus `kicad.model_synonyms`); the manifest and CLI report
   `project_local_models`, `substituted_models` and `unresolved_models`.
+- `ohmai check 3d-models`: lists board and project-library footprints with a missing or unresolvable 3D model path
+  (resolves `${KIPRJMOD}` and the KiCad model variables). `ohmai kicad-libs import|fetch` always ships a 3D model:
+  a parametric box from the footprint extents and a package height when the source has none.
 
 ## 0.2.0 (unreleased)
 

@@ -76,7 +76,7 @@ def classify_model_path(raw: str) -> tuple[str, str]:
 
 
 def resolve_model_path(project: Project, raw: str) -> Path | None:
-    """Resolve a model path to a file: `${KIPRJMOD}` is the project root, other variables come from the
+    """Resolve a model path to a file: `${KIPRJMOD}` is the KiCad project dir (hardware/), other variables come from the
     environment (KiCad's 3D model dir variables fall back to the project's out/3dmodels). None if a variable
     is undefined."""
     unresolved = False
@@ -85,7 +85,7 @@ def resolve_model_path(project: Project, raw: str) -> Path | None:
         nonlocal unresolved
         name = m.group(1)
         if name == "KIPRJMOD":
-            return str(project.root)
+            return str(project.pcb.parent)     # the directory of the .kicad_pro (hardware/)
         if re.fullmatch(r"KICAD\d*_3DMODEL_DIR|KISYS3DMOD", name):
             return os.environ.get(name) or str(project_models_dir(project))
         val = os.environ.get(name)
@@ -98,7 +98,7 @@ def resolve_model_path(project: Project, raw: str) -> Path | None:
     if unresolved:
         return None
     pth = Path(os.path.expanduser(out))
-    return pth if pth.is_absolute() else project.root / pth
+    return pth if pth.is_absolute() else project.pcb.parent / pth
 
 
 def _synonym_for(project: Project, rel: str) -> dict[str, Any] | None:
@@ -492,6 +492,55 @@ def _fetch_official_step(tag: str, rel_path: str, dest: Path) -> bool:
         return False
     except Exception:
         return False
+
+
+def footprint_model_paths(fp_node: list) -> list[str]:
+    """Raw `(model "<path>")` strings of a footprint node, in file order."""
+    return [str(m[1]) for m in find(fp_node, "model") if len(m) > 1]
+
+
+_STEP_BOX_MODEL = (
+    '  (model "{path}"\n    (offset (xyz 0 0 0))\n    (scale (xyz 1 1 1))\n    (rotate (xyz 0 0 0))\n  )\n'
+)
+
+
+def ensure_footprint_model(project: Project, mod_file: Path, lib: str, mpn: str = "") -> dict[str, Any] | None:
+    """Make sure an imported/generated `.kicad_mod` ships a 3D model. Footprints that already point at an existing
+    project-local file or at a stock KiCad model are left alone. Otherwise a parametric box (pad/fab/courtyard
+    extents x a package height) is written to `<lib dir>/<lib>.3dshapes/` and, when the footprint has no `(model)`
+    entry, referenced as `${KIPRJMOD}/lib/<lib>.3dshapes/<name>.step`. Returns what was done, or None."""
+    text = mod_file.read_text(encoding="utf-8")
+    root = parse(text)
+    paths = footprint_model_paths(root)
+    shapes = mod_file.parent.parent / f"{lib}.3dshapes"
+    target: Path
+    add_entry = False
+    if paths:
+        kind, raw = classify_model_path(paths[0])
+        if kind == "official":
+            return None
+        resolved = resolve_model_path(project, raw)
+        if resolved is None or resolved.is_file():
+            return None
+        target = resolved
+    else:
+        target = shapes / f"{mod_file.stem}.step"
+        add_entry = True
+    xmin, xmax, ymin, ymax, layer = footprint_bbox_xy(root)
+    height, source = infer_component_height_mm(project, "", f"{lib}:{mod_file.stem}", mpn)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(make_step_box(mod_file.stem, xmin, xmax, ymin, ymax, 0.0, height,
+                                    rgb=dummy_color_rgb(f"{lib}:{mod_file.stem}", "U")), encoding="utf-8")
+    if add_entry:
+        body = text.rstrip()
+        if not body.endswith(")"):
+            return None
+        mod_file.write_text(body[:-1].rstrip("\n") + "\n"
+                            + _STEP_BOX_MODEL.format(path=f"${{KIPRJMOD}}/lib/{lib}.3dshapes/{target.name}") + ")\n",
+                            encoding="utf-8")
+    return {"footprint": f"{lib}:{mod_file.stem}", "model": target.name, "generated": "parametric box",
+            "extents_from": layer, "dx": round(xmax - xmin, 3), "dy": round(ymax - ymin, 3),
+            "dz": round(height, 3), "height_source": source, "entry_added": add_entry}
 
 
 def _remove_stray_variable_dirs(out_dir: Path) -> None:

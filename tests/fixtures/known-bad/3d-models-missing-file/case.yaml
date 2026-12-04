@@ -1,0 +1,8 @@
+check: 3d-models
+bug: "a board footprint points at a project-local 3D model file that does not exist"
+detail: 'U1\): \$\{KIPRJMOD\}/lib/KB\.3dshapes/body\.step: file not found'
+prepare:
+  - {file: hardware/kb.kicad_pcb, write: "(kicad_pcb (version 20240108) (generator \"fixture\")\n  (footprint \"KB:BODY\" (layer \"F.Cu\") (at 10 10)\n    (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\"))\n    (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))\n    (model \"${KIPRJMOD}/lib/KB.3dshapes/body.step\" (offset (xyz 0 0 0)))\n  )\n)\n"}
+  - {file: hardware/lib/KB.3dshapes/body.step, write: "ISO-10303-21;\nEND-ISO-10303-21;\n"}
+mutate:
+  - {file: hardware/lib/KB.3dshapes/body.step, delete: true}
