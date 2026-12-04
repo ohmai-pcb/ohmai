@@ -597,6 +597,9 @@ def reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | N
                           f"used; still split: {', '.join(split) or 'none'}; nothing is written")
     elif rep["status"] == "unchanged" and split:
         rep["status"] = "no_path"
+    if rep["status"] == "restored" and bud.reason:
+        rep["timeout"] = (f"{bud.reason}: {rep['budget']['used_s']} s / {rep['budget']['expanded']} A* expansions used")
+    rep["failed"] = rep["status"] not in ("connected", "improved")
     tracks = rep["plan"]["add_tracks"]
     rep["layer_mm"] = R.layer_lengths(tracks)
     return rep
@@ -1423,6 +1426,13 @@ def _reroute_region(cfg: dict, region: str, nets: list[str], *, margin: float | 
     rep["status"] = ("stale_refs" if rep["plan_errors"] else "conflict" if rep["copper_conflicts"] else
                      "regression" if rep["regressions"] else "connected" if all(p["islands_after"] <= 1 for p in per_net)
                      else "improved" if rep["improved"] else "unchanged")
+    # Copper was ripped but the final board equals the original: the replan failed (no path, budget hit, nothing
+    # fit) and every net was put back as it was. That is a failure, never "connected" / "nothing to change".
+    ripped_n = rep["ripped"]["tracks"] + rep["ripped"]["vias"]
+    noop = not (plan["drop"] or plan["add_tracks"] or plan["add_vias"] or plan["moves"])
+    rep["restored_original"] = bool(ripped_n and noop and rep["status"] in ("connected", "improved", "unchanged"))
+    if rep["restored_original"]:
+        rep["status"] = "restored"
     return rep
 
 
@@ -1495,6 +1505,10 @@ def commit(cfg: dict, rep: dict, *, dry_run: bool = False, native: bool = True) 
     if rep.get("regressions"):
         return {"ok": False, "applied": False, "error": "plan regresses " + ", ".join(rep["regressions"])
                 + "; nothing written"}
+    if rep.get("status") == "restored":
+        return {"ok": False, "applied": False, "status": "restored",
+                "error": "the replan could not route the ripped nets; their original copper was restored and the "
+                         "board is unchanged; nothing written"}
     if rep.get("status") in ("timeout", "no_path"):
         return {"ok": False, "applied": False, "status": rep["status"],
                 "error": (rep.get("timeout") or "no path for " + ", ".join(
@@ -1608,6 +1622,9 @@ def format_text(rep: dict, res: dict | None = None) -> str:
         lines.append(f"  dropped {len(rep['stale_refs_removed'])} stale ref(s) to copper that never reached the board")
     for e in rep.get("plan_errors") or []:
         lines.append(f"  plan error: {e}")
+    if rep.get("status") == "restored":
+        lines.append("  FAILED: the replan could not route the ripped nets; the original copper was restored "
+                     "(the board is unchanged, nothing to apply)")
     lines.append(f"  status: {rep['status']}")
     if res is not None:
         if res.get("operations"):

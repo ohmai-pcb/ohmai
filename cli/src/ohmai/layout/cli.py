@@ -410,11 +410,14 @@ def cmd_reroute_region(a) -> int:
         out = {k: v for k, v in rep.items() if k != "plan"}
         out["plan"] = {k: (len(v) if isinstance(v, list) else v) for k, v in rep["plan"].items()}
         out["result"] = res
+        out["ok"] = not rep.get("failed") and bool(res is None or res.get("ok"))
         print(json.dumps(out, indent=2, default=str))
     else:
         print(reroute.format_text(rep, res))
+        if rep.get("failed"):
+            print(f"ohmai layout reroute-region: FAILED ({rep['status']}); the board is unchanged", file=sys.stderr)
     if res is None:
-        return 0 if rep["status"] == "unchanged" else 1     # timeout / no_path / regression: nothing written
+        return 1     # restored / timeout / no_path / regression / conflict / stale_refs: nothing written
     return 0 if res.get("ok") and (res.get("applied") or a.dry_run or res.get("note")) else 1
 
 

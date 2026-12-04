@@ -829,3 +829,40 @@ def test_plan_is_the_exact_board_to_final_difference(tmp_path):
     assert [t["layer"] for t in plan["add_tracks"]] == ["B.Cu"]
     assert reroute.validate_refs(board, index, plan) == []
     assert [o["op"] for o in reroute.operations(board, index, plan)] == ["track.delete", "track.add", "via.add"]
+
+
+def test_reroute_region_reports_restored_when_replan_fails_and_original_copper_returns(tmp_path, monkeypatch, capsys):
+    """Ripped copper that A* cannot replace is put back: that is status `restored` (failure, exit 1, no change
+    list), never `connected` / `nothing to change`."""
+    fps = [_pad("Wa", 104, 110, "WHOLE", size=(0.4, 0.4)), _pad("Wb", 116, 110, "WHOLE", size=(0.4, 0.4))]
+    pcb = tmp_path / "restored.kicad_pcb"
+    pcb.write_text(F.board(fps, tracks=[("WHOLE", (104, 110), (116, 110), "F.Cu")]))
+    cfg = _cfg(tmp_path, pcb, layers=["F.Cu"])
+    cfg["reroute"] = {"via_stack": 0, "time_budget": 5, "max_expand": 2, "search_expand": 1}
+    rep = reroute.reroute_region(cfg, "108,108,112,112", ["WHOLE"], moves=False, via_stack=0)
+    assert rep["status"] == "restored" and rep["failed"] and rep["restored_original"]
+    assert rep["ripped"]["tracks"] == 1 and rep["plan"]["add_tracks"] == [] and rep["plan"]["drop"] == []
+    text = reroute.format_text(rep)
+    assert "FAILED" in text and "status: restored" in text
+    before = pcb.read_text()
+    res = reroute.commit(cfg, rep, native=False)
+    assert not res["ok"] and not res["applied"] and res["status"] == "restored" and pcb.read_text() == before
+
+    # CLI: exit code 1 and a distinct status in the JSON
+    (tmp_path / "hardware").mkdir()
+    pcb2 = tmp_path / "hardware" / "t.kicad_pcb"
+    pcb2.write_text(before)
+    (tmp_path / "ohmai.yaml").write_text("hardware: {pcb: hardware/t.kicad_pcb}\n")
+    (tmp_path / "hardware" / "layout.yaml").write_text(
+        "signal_layers: [F.Cu]\nreroute: {via_stack: 0, time_budget: 5, max_expand: 2, search_expand: 1}\n"
+        "handroute: {search_margin: 2.0}\n")
+    monkeypatch.chdir(tmp_path)
+    assert main(["layout", "reroute-region", "--region", "108,108,112,112", "--ripup", "WHOLE", "--no-moves",
+                 "--no-native", "--json"]) == 1
+    js = json.loads(capsys.readouterr().out)
+    assert js["status"] == "restored" and js["failed"] is True and js["ok"] is False and js["result"] is None
+    assert pcb2.read_text() == before
+    assert main(["layout", "reroute-region", "--region", "108,108,112,112", "--ripup", "WHOLE", "--no-moves",
+                 "--no-native"]) == 1
+    cap = capsys.readouterr()
+    assert "status: restored" in cap.out and "FAILED (restored)" in cap.err

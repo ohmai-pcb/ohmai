@@ -6,6 +6,9 @@ Historical internal project names are anonymized aliases, not public repositorie
 
 ## Unreleased (0.3)
 
+- `layout reroute-region` reports a distinct `restored` status (JSON `failed: true`, `restored_original: true`,
+  `ok: false`, exit code 1) when the replan fails and the original copper is put back, instead of
+  `connected` / `nothing to change`.
 - `ohmai layout why-blocked --net NET [--from/--to REF[.PAD]|X,Y] [--board PCB | --staged]`: read-only
   diagnosis of a split net. It rebuilds the handroute obstacle raster, floods each island and names the
   obstacles on the closest frontier by category (via packing, foreign via/track, pad, net-class clearance,

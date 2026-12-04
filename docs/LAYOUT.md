@@ -247,6 +247,12 @@ ohmai layout reroute-region --region U1 --ripup NET1,NET2[,..] [--margin 2] [--r
 - The report lists islands per net (before -> after rip -> after replan), the seeds, the moves
   and the status (`connected`, `improved`, `unchanged`, `regression`). Only `connected` or
   `improved` plans are committed, and a plan that adds islands to any net is refused.
+- `restored` is a failure: copper was ripped, the replan could not route it (no path, A* budget hit,
+  nothing fit) and the original copper was put back, so the final board equals the original. The
+  report says `FAILED`, the JSON has `"status": "restored"`, `"failed": true`, `"restored_original":
+  true` and `"ok": false` (with a `timeout` note when a budget was hit), nothing is written and the
+  exit code is 1. It is never reported as `connected` or `nothing to change`. Every status other than
+  `connected` / `improved` exits 1.
 - Commit: ONE apply-changes transaction (moves, deletes with exact `expect` values, adds) with
   native refill, DRC guard and a gate on the refilled candidate: no replanned net may end with more
   islands than planned, and no planned part may lose an escape. Any failure leaves the board
