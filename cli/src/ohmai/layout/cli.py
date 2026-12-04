@@ -174,6 +174,34 @@ def cmd_autoroute(a) -> int:
     return code
 
 
+def cmd_silk(a) -> int:
+    """Silkscreen reference-designator policy: main parts keep silk refs, the rest go to the fab layer."""
+    from ohmai.layout import silk
+
+    p = _project()
+    cfg = _cfg(p, a)
+    board = Path(a.board) if getattr(a, "board", None) else Path(cfg["board"])
+    if not board.is_absolute():
+        board = p.root / board
+    staged = _resolve_staged(p, cfg, getattr(a, "staged", None))
+    try:
+        plan = silk.run(board, cfg.get("silk"), staged, apply=bool(a.apply))
+    except (ValueError, OSError) as e:
+        print(f"ohmai layout silk: {e}", file=sys.stderr)
+        return 2
+    res = plan.as_dict()
+    mode = "applied to the board" if a.apply else f"written to {staged}" if staged else "dry run (use --apply or --staged)"
+    if a.json:
+        print(json.dumps({**res, "mode": mode}, indent=2))
+    else:
+        c = res["counts"]
+        print(f"silk: {len(res['main'])} main refs on silk, {len(res['to_fab_layer'])} moved to the fab layer; "
+              + ", ".join(f"{k} {v}" for k, v in sorted(c.items()) if k != "keep") + f" [{mode}]")
+        for x in res["unplaced"]:
+            print(f"  {x['ref']}: {x['action']}: {x.get('reason', '')}")
+    return 1 if (res["unplaced"] and a.strict) else 0
+
+
 def cmd_pour(a) -> int:
     from ohmai.layout import steps
 
@@ -394,6 +422,16 @@ def add_parser(sub) -> None:
                     help="report the local perpendicular width through point X,Y (repeatable)")
     po.add_argument("--json", action="store_true")
     po.set_defaults(fn=cmd_pour)
+
+    sk = ls.add_parser("silk", help="silkscreen ref-des policy: refs stay on silk only for main components (ICs, connectors, "
+                                    "inductors, power FETs, fuses, switches, LEDs, headers), others go to the fab layer; "
+                                    "main labels off pads/edge, nudged at most silk.nudge.max_distance mm")
+    sk.add_argument("--apply", action="store_true", help="write the board in place (timestamped .bak first)")
+    sk.add_argument("--staged", nargs="?", const="auto", help="write a staged .kicad_pcb copy instead")
+    sk.add_argument("--board", help="board to read (default: the layout.yaml board)")
+    sk.add_argument("--strict", action="store_true", help="exit 1 when a label found no spot within the bound")
+    sk.add_argument("--json", action="store_true")
+    sk.set_defaults(fn=cmd_silk)
 
     ac = ls.add_parser("apply-changes", help="validate/apply a versioned layout transaction with native refill/DRC rollback")
     ac.add_argument("change_list")

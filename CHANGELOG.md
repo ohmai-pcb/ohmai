@@ -20,6 +20,11 @@ Historical internal project names are anonymized aliases, not public repositorie
 - `ohmai check 3d-models`: lists board and project-library footprints with a missing or unresolvable 3D model path
   (resolves `${KIPRJMOD}` and the KiCad model variables). `ohmai kicad-libs import|fetch` always ships a 3D model:
   a parametric box from the footprint extents and a package height when the source has none.
+- `ohmai layout silk`: silkscreen reference-designator policy from `layout.yaml` `silk:`. Main components (ICs,
+  connectors, inductors, power FETs, fuses, switches, LEDs, headers) keep the reference on the silkscreen, passives
+  and small discretes keep it on the fab layer only. Main labels that touch pads, vias, the board edge or other
+  labels are nudged to the nearest free spot, never further than `silk.nudge.max_distance` mm from the parent;
+  otherwise they go to the fab layer, are hidden or kept (`on_fail`) and are reported.
 
 ## 0.2.0 (unreleased)
 

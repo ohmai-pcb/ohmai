@@ -50,6 +50,7 @@ DEFAULTS: dict = {
                   "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN},
     "escape_room": None,
     "placement": None,
+    "silk": None,                  # reference-designator policy and bounded label nudge (see layout/silk.py)
     "critical_loops": [],
     "keepouts": [],
     "layout_checklist": [],

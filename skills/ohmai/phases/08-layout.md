@@ -68,6 +68,12 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
    - Run `ohmai layout pour` (or verify via `ohmai check layout` / `ohmai check placement`). Every configured power/ground
      pour is checked with `pourgeom` for `pieces == 1` (zero islands) and `min_neck >= threshold`, reporting the exact
      `(x, y)` board coordinates of the narrowest neck.
+6a. **Silkscreen reference designators (`ohmai layout silk`)**: refs stay on the silkscreen only for main components
+   (ICs, connectors, inductors, power FETs, fuses, switches, LEDs, test/debug headers); passives and small discretes
+   keep them on `F.Fab` only. Main labels that touch pads or the board edge are nudged at most `silk.nudge.max_distance`
+   mm (default 2.0) from their part, otherwise moved to the fab layer and reported. Dry run by default; `--staged` or
+   `--apply` (timestamped `.bak`). Config: `silk:` in `hardware/layout.yaml` (docs/LAYOUT.md). Never hand-nudge labels
+   across a dense board.
 6. **3D models (`ohmai kicad-libs models`)**:
    - Run `ohmai kicad-libs models` to fetch per-project `.step` models into `out/3dmodels/` and verify 3D body coverage
      before rendering 3D views for the gate.

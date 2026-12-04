@@ -68,6 +68,34 @@ Per-run log template: [routing/FREEROUTING-RUNS.md](routing/FREEROUTING-RUNS.md)
 - `ohmai layout autoroute [--opt-passes 2] [--timeout 00:10:00]` (hard 3-try router cap on any fixed placement)
 - `ohmai layout pour [--net NET --layer LAYER] [--staged | --board PCB] [--section x=MM|y=MM] [--width-at X,Y]`
 - `ohmai layout handroute route --nets NET1,NET2 [--budget-seconds 60] [--max-total-expand 2500000] [--max-searches 128] [--staged]`
+- `ohmai layout silk [--apply | --staged] [--board PCB] [--strict] [--json]` (silkscreen reference-designator policy, below)
+
+### Silkscreen reference designators (`ohmai layout silk`)
+
+Only main components keep their reference designator on the silkscreen: ICs, connectors, inductors, power FETs,
+fuses, switches, LEDs and test/debug headers. Passives and small discretes (resistors, capacitors, small diodes and
+TVS, SOT-23 transistors, mounting holes) keep it on the fabrication layer only (`F.Fab`/`B.Fab`; hidden when the
+footprint already has a `${REFERENCE}` text there). The policy is applied as a finalizer step on the board: the
+default is a dry run, `--staged` writes a copy, `--apply` writes the board after a timestamped `.bak`.
+
+A main label that touches a pad, via, the board edge or another label is nudged to the nearest free spot around its
+parent footprint, but never further than `nudge.max_distance` mm (box to box). A label with no free spot within the
+bound goes to the fabrication layer (`nudge.on_fail: fab`), is hidden (`hide`) or stays (`keep`), and is listed as
+unplaced in the report (`--strict` exits 1). Label geometry is approximate; the footprints' own silk graphics are not
+considered, so run DRC (`silk_overlap`, `silk_over_copper`) afterwards.
+
+```yaml
+# hardware/layout.yaml (all keys optional; these are the defaults)
+silk:
+  enabled: true
+  main_prefixes: [U, IC, J, JP, P, CN, L, Q, SW, S, LED, F, FH]   # leading letters of the reference
+  main_libs: [Connector, LED_, Fuse, Inductor_, Button_Switch]    # footprint library name starts with
+  main_refs: []                      # always main
+  hide_refs: []                      # never main (wins)
+  small_prefixes: [Q]                # of these, footprints matching small_footprints are not main
+  small_footprints: ['^SOT-23', '^SOT-323', '^SOT-523', '^SOT-723', '^SC-70', '^SOD-']
+  nudge: {enabled: true, max_distance: 2.0, step: 0.25, clearance: 0.15, char_width: 0.9, on_fail: fab, pull_back: true}
+```
 
 ### Autoroute fixed-copper normalization
 
