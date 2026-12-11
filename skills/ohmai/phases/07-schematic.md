@@ -79,6 +79,10 @@ never `shortcut:` debt. End every stop/gate: `Skipped / not checked: …; residu
   `ohmai schematic build` (see `template/hardware/gen/layout/README.md`). Hand edits in eeschema are fine,
   but then keep the yaml in sync or drop the generator for that sheet (say so in the hardware README).
 - Put each part's MPN in a symbol field `MPN`, matching `bom/bom.csv`.
+- Multi-unit symbols (dual comparators, op-amps, gates, MCU banks): declare the part once with `units:` (per-unit
+  pin nets) and place each unit with `{ref: U6, unit: A|B|power, at: [...]}`; one reference, one footprint.
+  Draw the power unit too (or say `missing_units: warn` and why). Format and validation:
+  `template/hardware/gen/layout/README.md`, section "Multi-unit parts".
 - `readability` check FAILs on: a passive joined to an IC only by labels, local labels not in
   `checks.readability.allow_local_labels`, wire crossings / ambiguous junctions, overlapping text or
   symbols, wires through bodies, off-grid items, a power symbol's net name next to another node's wire or

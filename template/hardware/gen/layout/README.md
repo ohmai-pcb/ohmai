@@ -44,6 +44,38 @@ flags:                                                 # PWR_FLAG where ERC need
 Attach keys: `to`, `at`, `orient`, `near` (which end of the part faces `to`), `pin` (which own pin meets `to`), `route`, `from` (start on an existing
 wire), `first: x|y`, `rot`, `mirror`, `text: right|left|above|below|split`, `ref_at`, `value_at`,
 `hide_value`. `dnp: true` marks a part not placed; `bom: false` keeps it off the BOM.
+### Multi-unit parts (comparators, op-amps, gates, MCU banks)
+Declare the component **once** under `parts:` and give each unit its own pin nets under `units:`; place every
+unit with its own `place:` entry (`unit:`). One reference, one footprint, one BOM line: the sheet holds one
+`(unit N)` instance per unit, the netlist one component, the PCB one footprint.
+```yaml
+parts:
+  U6:
+    lib: Comparator:LM393            # units: A = 1, B = 2, power = 3 (KiCad names units A, B, C ...)
+    value: LM393
+    fp: Package_SO:SOIC-8_3.9x4.9mm_P1.27mm   # once, on the part (mpn, ds, desc, bom, board, dnp too)
+    units:
+      A:     {nets: {"3": SENSE, "2": VHI, "1": TOO_HIGH}}     # unit by letter ...
+      B:     {nets: {"5": VLO, "6": SENSE, "7": TOO_LOW}}      # ... or number (2)
+      power: {nets: {"8": 3V3, "4": GND}}                      # `power` = the one power-pins-only unit (or C / 3)
+place:
+  - {ref: U6, unit: A, at: [88.9, 50.8]}                       # each unit: own position, rot, mirror
+  - {ref: U6, unit: B, at: [88.9, 101.6], rot: 0}
+  - {ref: U6, unit: power, at: [139.7, 50.8]}
+  - {ref: R7, to: U6.1, at: [7.62, -7.62], orient: v}          # to:/wire:/tap:/flags: address a pin by number
+```
+- A pin number picks its unit (`U6.7`). If several units draw the same pin number (shared power or ground pin),
+  name the unit: `U6:B.9` (letter or number).
+- `units:` may also be a list, `[{unit: A, nets: {...}}, ...]`. A part-level `nets:` map is also accepted and
+  is split over the units that draw each pin.
+- Per-unit keys are `nets` plus the part fields above; a `fp`/`value`/... on a unit must equal the part's.
+- The build stops (all findings at once) on: a pin assigned to a unit that does not draw it, a unit declared
+  or placed twice, a unit the symbol does not have, a declared unit that is not placed, `fp`/`value`/...
+  differing between units, a multi-unit symbol without `units:`, `units:` on a single-unit symbol, and a
+  library unit left out of `units:` (`missing_units: error`, the default). `missing_units: warn` on the part
+  leaves a unit out on purpose (`ohmai schematic build` prints a `WARN`; KiCad ERC still reports `missing_unit`).
+- `gen-netlist` intent, `readability` and `wire-ends` read each unit with its own pins only.
+
 The generator splits wires at every pin and tee (KiCad joins only at wire ends) and places junctions where
 three or more connections meet. Hidden NC pins get a no-connect flag.
 For every generator (including foreign/adopted ones), **split segments at pins, junctions and labels**;
