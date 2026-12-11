@@ -26,7 +26,8 @@ import yaml
 from ohmai.checks import FAIL, PASS, SKIP, WARN, Result, register
 from ohmai.netlist import Netlist, base
 from ohmai.project import Project
-from ohmai.schgeo import parse_libsym, pin_point
+from ohmai.schgen import intent_nets
+from ohmai.schgeo import parse_libsym, pin_point, placed_unit
 from ohmai.sexp import find, first, parse
 
 
@@ -54,8 +55,8 @@ def load_intent(project: Project) -> tuple[dict[str, str], str] | None:
             continue
         spec = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
         for ref, p in (spec.get("parts") or {}).items():
-            for pin, net in ((p or {}).get("nets") or {}).items():
-                out[f"{ref}.{pin}"] = str(net)
+            for pin, net in intent_nets(p or {}).items():  # `units:` parts carry their nets per unit
+                out[f"{ref}.{pin}"] = net
     return out, "hardware/gen/layout/*.yaml"
 
 
@@ -145,7 +146,7 @@ def wire_problems(text: str, sheet: str = "sheet") -> list[str]:
         rot = int(float(at[3])) if len(at) > 3 else 0
         mir = first(s, "mirror")
         ref = next((p[2] for p in find(s, "property") if len(p) > 2 and p[1] == "Reference"), "?")
-        for pin in libs[lid[1]].pins:
+        for pin in libs[lid[1]].for_unit(placed_unit(s)).pins:
             pins.setdefault(_k(*pin_point(x, y, rot, pin, mir[1] if mir else None)), f"{ref}.{pin.num}")
     wires = []
     for w in find(tree, "wire"):

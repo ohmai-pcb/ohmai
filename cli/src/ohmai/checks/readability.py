@@ -36,6 +36,7 @@ from ohmai.schgeo import (
     overlap,
     parse_libsym,
     pin_point,
+    placed_unit,
     seg_hits_box,
     text_box,
     text_width,
@@ -134,6 +135,7 @@ def analyze(text: str, sheet: str = "sheet", root: bool = False, allow_labels=()
         if ls is None:
             fails.append(f"{sheet}: symbol {lid[1]} not embedded")
             continue
+        ls = ls.for_unit(placed_unit(s))  # a unit of a multi-unit symbol draws only its own pins
         x, y = float(at[1]), float(at[2])
         rot = int(float(at[3])) if len(at) > 3 else 0
         mir = first(s, "mirror")

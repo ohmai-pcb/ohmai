@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ohmai.sexp import find, first
 
@@ -45,6 +45,8 @@ class Pin:
     ang: float
     length: float
     hidden: bool
+    unit: int = 0   # library unit the pin is drawn in (0 = every unit)
+    style: int = 0  # body style (0 = every style, 1 = normal, 2 = De Morgan)
 
 
 @dataclass
@@ -55,6 +57,40 @@ class LibSym:
     props: dict[str, tuple[float, float, float, bool]] = field(default_factory=dict)  # name -> x,y,ang,hidden
     justify: dict[str, str] = field(default_factory=dict)  # name -> "left bottom" ...
     power: bool = False
+    unit_bodies: dict[int, tuple[float, float, float, float]] = field(default_factory=dict)  # unit -> graphics bbox
+
+    # ---- multi-unit symbols (library sub-symbols are named <Name>_<unit>_<style>; unit 0 = shared by all units)
+    def units(self) -> list[int]:
+        """Unit numbers (1..n) the symbol draws; [1] for a single-unit symbol."""
+        us = sorted({p.unit for p in self.pins if p.unit > 0} | {u for u in self.unit_bodies if u > 0})
+        return us or [1]
+
+    def pins_of(self, unit: int | None = None) -> list[Pin]:
+        """Pins drawn for one placed unit (unit-0 pins appear on every unit; only body style 1 / all styles
+        count, since a De Morgan symbol draws its pins twice). unit=None: every pin (single-unit callers)."""
+        if unit is None:
+            return self.pins
+        return [p for p in self.pins if p.unit in (0, unit) and p.style in (0, 1)]
+
+    def for_unit(self, unit: int | None) -> LibSym:
+        """The symbol as one placed unit draws it (its pins and graphics only); self when single-unit."""
+        if unit is None or len(self.units()) < 2:
+            return self
+        return replace(self, pins=self.pins_of(unit), body=self.body_of(unit))
+
+    def body_of(self, unit: int | None = None):
+        """Graphics bbox of one unit (shared unit-0 graphics included); the whole symbol when unit is None
+        or the symbol is single-unit."""
+        if unit is None or len(self.units()) < 2:
+            return self.body
+        boxes = [b for u, b in self.unit_bodies.items() if u in (0, unit)]
+        if not boxes:
+            return self.body
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+
+_UNIT_RE = re.compile(r"_(\d+)_(\d+)$")
 
 
 def _num(v) -> float:
@@ -82,6 +118,9 @@ def parse_libsym(node) -> LibSym:
             j = first(eff, "justify") if eff else None
             ls.justify[prop[1]] = " ".join(str(v) for v in j[1:]) if j else ""
     for sub in find(node, "symbol"):
+        mu = _UNIT_RE.search(str(sub[1])) if len(sub) > 1 else None
+        sub_unit, sub_style = (int(mu.group(1)), int(mu.group(2))) if mu else (0, 0)
+        n_before = len(xs)
         for g in sub:
             if not isinstance(g, list) or not g:
                 continue
@@ -107,7 +146,13 @@ def parse_libsym(node) -> LibSym:
                           or k == "hide" for k in g)
                 nm, nu = first(g, "name"), first(g, "number")
                 ls.pins.append(Pin(nu[1], nm[1], g[1], _num(at[1]), _num(at[2]),
-                                   _num(at[3]) if len(at) > 3 else 0.0, _num(ln[1]) if ln else 0.0, hid))
+                                   _num(at[3]) if len(at) > 3 else 0.0, _num(ln[1]) if ln else 0.0, hid,
+                                   sub_unit, sub_style))
+        if len(xs) > n_before and sub_style in (0, 1):
+            sx, sy = xs[n_before:], ys[n_before:]
+            b = ls.unit_bodies.get(sub_unit)
+            ls.unit_bodies[sub_unit] = (min(sx), min(sy), max(sx), max(sy)) if b is None else (
+                min(b[0], *sx), min(b[1], *sy), max(b[2], *sx), max(b[3], *sy))
     if xs:
         ls.body = (min(xs), min(ys), max(xs), max(ys))
     return ls
@@ -125,13 +170,16 @@ def pin_out(rot: int, pin: Pin, mirror=None) -> tuple[int, int]:
     return int(round(ox)), int(round(oy))
 
 
-def body_box(ls: LibSym, px: float, py: float, rot: int, mirror=None, with_pins: bool = False):
+def body_box(ls: LibSym, px: float, py: float, rot: int, mirror=None, with_pins: bool = False,
+             unit: int | None = None):
+    """Bbox of a placed symbol; `unit` limits it to one unit of a multi-unit symbol."""
     pts = []
-    if ls.body:
-        x0, y0, x1, y1 = ls.body
+    body = ls.body_of(unit)
+    if body:
+        x0, y0, x1, y1 = body
         pts += [(x0, y0), (x1, y1), (x0, y1), (x1, y0)]
     if with_pins:
-        for p in ls.pins:
+        for p in ls.pins_of(unit):
             ix, iy = math.cos(math.radians(p.ang)), math.sin(math.radians(p.ang))
             pts += [(p.x, p.y), (p.x + ix * p.length, p.y + iy * p.length)]
     if not pts:
@@ -224,3 +272,12 @@ def seg_hits_box(p, q, box, shrink: float = 0.3) -> bool:
 
 def norm_net(s: str) -> str:
     return re.sub(r"\s+", "", s)
+
+
+def placed_unit(sym_node) -> int | None:
+    """`(unit N)` of a placed symbol node, None when absent."""
+    u = first(sym_node, "unit")
+    try:
+        return int(u[1]) if u and len(u) > 1 else None
+    except (TypeError, ValueError):
+        return None
