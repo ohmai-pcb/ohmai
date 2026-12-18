@@ -1,24 +1,22 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The OhmAI contributors -->
-# Install OhmAI (0.2.0 release preparation)
+# Install OhmAI (0.3.0 release preparation)
 
 The agent plugin is **guidance only**. It bundles no CLI, third-party Python code,
 KiCad/pcbnew, Freerouting, EasyEDA/LCSC CAD content or converter. Install the CLI
 and toolchain separately **on the computer that executes checks**. Never label
 ERC/DRC enabled merely because a skill was copied.
 
-**Not published yet:** the prepared version is `0.2.0` / future tag `v0.2.0` (created at release).
-Do not use the pinned remote commands until the owner publishes that tag. Existing
-`v0.1.0` does not contain this plugin. No marketplace submission is implied.
+**In preparation (unreleased):** `v0.2.0` is the latest released tag; the prepared version on this branch is `0.3.0` / future tag `v0.3.0` (created at release). Do not use `@v0.3.0` remote install commands until that tag is published; install from a trusted checkout (`./cli`) for unreleased `0.3.0` work. No marketplace submission is implied.
 
 ## 1. CLI and KiCad (all hosts)
 
 ```sh
 python3 -m venv "$HOME/.local/share/ohmai/venv"
 . "$HOME/.local/share/ohmai/venv/bin/activate"
-# After the release tag exists:
+# Latest released tag (v0.2.0):
 python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.2.0#subdirectory=cli'
-# Before publication, from a trusted source checkout instead:
+# For unreleased 0.3.0, install from a trusted source checkout instead:
 # python -m pip install ./cli
 
 ohmai --version
@@ -42,7 +40,7 @@ From the trusted source checkout (CLI dependencies provide YAML/jsonschema):
 
 ```sh
 python scripts/package_plugin.py --output dist/ohmai-marketplace
-python scripts/validate_plugin.py --tag v0.2.0
+python scripts/validate_plugin.py --tag v0.3.0
 python scripts/validate_plugin.py --marketplace dist/ohmai-marketplace
 ```
 
