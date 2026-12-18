@@ -50,12 +50,40 @@ def export_netlist(project: Project, opts: dict | None = None, force: bool = Fal
     if opts and opts.get("netlist"):
         return Path(opts["netlist"])
     out = project.out / "netlist.net"
-    if force or not out.exists() or out.stat().st_mtime < project.schematic.stat().st_mtime:
+    stamp = out.with_name("netlist.net.sheets.sha256")
+    digest = hierarchy_digest(project.schematic)
+    stale = (force or not out.exists() or not stamp.exists()
+             or stamp.read_text(encoding="utf-8").strip() != digest
+             or out.stat().st_mtime < project.schematic.stat().st_mtime)
+    if stale:
         r = kicad.run(["sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out),
                        str(project.schematic)], log=project.out / "netlist.log")
         if kicad.load_failed(r) or not out.exists():
             raise RuntimeError("netlist export failed (see out/netlist.log)")
+        stamp.write_text(hierarchy_digest(project.schematic) + "\n", encoding="utf-8")
     return out
+
+
+def hierarchy_digest(root_sch: Path) -> str:
+    """sha256 over the relative path and content of the root schematic and every sheet reachable from it, plus the
+    project symbol libraries' ... none: only schematic sheets. Changes when any sheet in the hierarchy changes."""
+    import hashlib
+
+    from ohmai import sheets
+
+    h = hashlib.sha256()
+    root_sch = Path(root_sch).resolve()
+    base = root_sch.parent
+    files = sorted({s.file for s in sheets.instances(root_sch)})
+    for f in files:
+        try:
+            rel = f.relative_to(base).as_posix()
+        except ValueError:
+            rel = f.as_posix()
+        h.update(rel.encode() + b"\0")
+        h.update(f.read_bytes() if f.is_file() else b"<missing>")
+        h.update(b"\0")
+    return h.hexdigest()
 
 
 @register("kicad-libs", "The project pins an official KiCad library tag (ohmai.yaml kicad.libraries), it is installed, "
