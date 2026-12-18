@@ -80,6 +80,7 @@ from ohmai.checks import (  # noqa: E402,F401
     escape,
     fab,
     gencheck,
+    layerrules,
     layout,
     librefs,
     manual,

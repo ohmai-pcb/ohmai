@@ -363,7 +363,8 @@ def run_all(work: Path, names: list[str] | None = None) -> list[Outcome]:
 # Checks without a planted-bug case, with the reason (the coverage test requires every registered check to
 # have a case or an entry here).
 NOT_COVERED = {
-    "creepage": "TODO check (not implemented): it reports TODO for every board, so nothing can be caught yet",
+    "creepage": "reports PASS or SKIP from the presence of clearance rules in .kicad_dru; it never fails by itself",
+    "layer-rules": "reports WARN (not FAIL) for copper on a forbidden layer unless checks.layer_rules.severity is fail",
 }
 
 

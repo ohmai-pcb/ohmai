@@ -47,7 +47,8 @@ DEFAULTS: dict = {
                   "neck_classes": ["Default"], "residual_neck": True, "alt_widths": OPEN, "no_inner": [], "no_rip": [], "rip_cap": 4,
                   "rip_pen": 0.4, "inner": {"cost": 4.0, "max_run": 2.5, "wide_w": 1.4, "narrow_pen": 0.3},
                   "budget_seconds": 60.0, "max_searches": 128, "max_total_expand": 2500000,
-                  "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN},
+                  "max_expand": 2500000, "solid_pads": OPEN, "manual": OPEN,
+                  "layer_rules": []},          # per-layer forbid / cost rules (see layout/layerrules.py)
     "escape_room": None,
     "placement": None,
     "silk": None,                  # reference-designator policy and bounded label nudge (see layout/silk.py)
@@ -91,6 +92,7 @@ def load(project, path: Path | None = None) -> dict:
     given = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
     cfg = _merge(DEFAULTS, given or {}, "layout")
     cfg["_signal_layers_explicit"] = "signal_layers" in (given or {})
+    _check_layer_rules(cfg["handroute"])
     if cfg["pour"] is not None:
         cfg["pour"] = _merge({**POUR_DEFAULTS, "local": POUR_DEFAULTS["local"]}, cfg["pour"], "layout.pour")
     cfg["_file"] = str(path) if path.is_file() else None
@@ -213,3 +215,41 @@ def resolve_rules(cfg: dict) -> dict:
     out["hole_to_hole"] = out["hole_hole"]
     out["plane_nets"] = sorted(cfg.get("planes") or {})
     return out
+
+
+def _check_layer_rules(hr: dict) -> None:
+    """Validate handroute.layer_rules (list of mappings). Each rule names layers and sets exactly one of
+    forbid: true or cost: N; the area is box, ref (+ margin) or the whole board; nets limits it to matching nets."""
+    rules = hr.get("layer_rules")
+    if rules is None:
+        hr["layer_rules"] = []
+        return
+    if not isinstance(rules, list):
+        raise ConfigError("layout.handroute.layer_rules: expected a list")
+    known = {"name", "layers", "layer", "box", "ref", "margin", "nets", "forbid", "cost"}
+    for i, r in enumerate(rules):
+        where = f"layout.handroute.layer_rules[{i}]"
+        if not isinstance(r, dict):
+            raise ConfigError(f"{where}: expected a mapping")
+        unknown = sorted(set(r) - known)
+        if unknown:
+            raise ConfigError(f"{where}: unknown key(s) {', '.join(unknown)} (known: {', '.join(sorted(known))})")
+        layers = r.get("layers", [r["layer"]] if isinstance(r.get("layer"), str) else None)
+        if not isinstance(layers, list) or not layers or not all(isinstance(x, str) for x in layers):
+            raise ConfigError(f"{where}.layers: expected a non-empty list of layer names")
+        r.setdefault("layers", layers)
+        if r.get("box") is not None and (not isinstance(r["box"], list) or len(r["box"]) != 4
+                                         or not all(isinstance(v, (int, float)) for v in r["box"])):
+            raise ConfigError(f"{where}.box: expected [x0, y0, x1, y1]")
+        if r.get("ref") is not None and not isinstance(r["ref"], str):
+            raise ConfigError(f"{where}.ref: expected a reference")
+        forbid = r.get("forbid", False)
+        if not isinstance(forbid, bool):
+            raise ConfigError(f"{where}.forbid: expected true or false")
+        if forbid == ("cost" in r):
+            raise ConfigError(f"{where}: set exactly one of forbid: true or cost: N")
+        if "cost" in r and (isinstance(r["cost"], bool) or not isinstance(r["cost"], (int, float)) or r["cost"] <= 0):
+            raise ConfigError(f"{where}.cost: expected a positive number")
+        nets = r.get("nets")
+        if nets is not None and not (isinstance(nets, str) or (isinstance(nets, list) and all(isinstance(x, str) for x in nets))):
+            raise ConfigError(f"{where}.nets: expected a regex or a list of regexes")

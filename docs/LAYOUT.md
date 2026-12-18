@@ -448,3 +448,29 @@ policy, not an automatic invitation to route through power planes.
 Preparation warns if an existing SES contains new non-signal-layer wires. A new
 router result with such wires fails (`non_signal_layer_wires`) and records layer
 counts: reroute rather than retaining plane-layer stubs or importing blindly.
+
+
+## Layer rules (`handroute.layer_rules`)
+
+`ohmai layout`, the layout checks and `ohmai review start layout` accept `handroute.layer_rules` in
+`hardware/layout.yaml`:
+
+```yaml
+handroute:
+  layer_rules:
+    - {name: "no In2 in the power box", layers: [In2.Cu], box: [72, 60, 128, 109], forbid: true}
+    - {name: "avoid In2 in the power box", layers: [In2.Cu], box: [72, 60, 128, 109], cost: 8}
+    - {name: "SIG stays on top", layers: [B.Cu], nets: "^SIG$", forbid: true}
+```
+
+Each rule names `layers` (or a single `layer`) and sets exactly one of `forbid: true` or `cost: N`. The area is
+`box`, the courtyard of `ref` grown by `margin`, or the whole board; `nets` (regex or list) limits the rule.
+The hand router blocks forbidden cells and adds a penalty for cost rules. `ohmai check layer-rules` (part of the
+layout gate) reports existing track copper on a forbidden layer: WARN by default, FAIL with
+`checks.layer_rules.severity: fail` in `ohmai.yaml`.
+
+## 3D models
+
+By default `ohmai kicad-libs models` stores fetched official KiCad STEP models in the tracked project library
+`hardware/lib/OhmAI_Project.3dshapes/` and references them through `${KIPRJMOD}`. Commit that folder, including its
+`README.md` attribution. `ohmai check 3d-models` also checks that 3D renders can load component bodies.

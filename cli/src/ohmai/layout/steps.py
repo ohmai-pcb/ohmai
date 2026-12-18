@@ -1802,6 +1802,10 @@ def run_handroute(
                 # already inside a safety envelope may have no legal escape; do not
                 # manufacture an unsafe route by marking their interior free again.
 
+                # handroute.layer_rules: forbid blocks cells on the ruled layers, cost adds a per-cell penalty
+                from . import layerrules
+                rule_pen = layerrules.apply_to_search(cfg, board, net_name, layers, g, free, np)
+
                 # A grid centre can barely touch a pad/track. Extend route ends
                 # into its eroded copper core rather than trusting that sliver.
                 terminal_anchors = {}
@@ -1822,7 +1826,7 @@ def run_handroute(
                             continue
                         path = grid_mod.astar(
                             free, viaok, starts, goals, layer_idxs, cost_mult, res,
-                            via_cost, pitch, max_expand=int(hr.get("max_expand", 2_500_000)),
+                            via_cost, pitch, pen=rule_pen, max_expand=int(hr.get("max_expand", 2_500_000)),
                             budget=budget,
                         )
                         if not path:
