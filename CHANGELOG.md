@@ -6,6 +6,9 @@ Historical internal project names are anonymized aliases, not public repositorie
 
 ## Unreleased
 
+- 3D models: the attribution `README.md` in `hardware/lib/OhmAI_Project.3dshapes/` is written or updated whenever
+  that folder holds official KiCad models, including models that were already there; existing user text in the file
+  is kept.
 - 3D models: `ohmai kicad-libs models` stores fetched official KiCad STEP models in the tracked project library
   `hardware/lib/OhmAI_Project.3dshapes/` by default (the tool's standard location, no project setting), rewrites
   board and project-library footprint model references to `${KIPRJMOD}/lib/OhmAI_Project.3dshapes/<file>.step`
