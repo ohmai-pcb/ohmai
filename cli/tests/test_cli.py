@@ -392,7 +392,7 @@ def test_review_issue_needs_resolution(proj):
                    "| F1 | reviewer-a | fixed | nothex | | |\n")
     assert any("commit hash" in d for d in run(p, "review:constraints", {}).details)
     res.write_text("| ID | Reviewer | Resolution | Ref | By | Reason |\n|---|---|---|---|---|---|\n"
-                   "| F1 | reviewer-a | accepted | | owner | within margin, p.4 |\n")
+                   "| F1 | reviewer-a | accepted | D-000 | owner | within margin, p.4 |\n")
     assert run(p, "review:constraints", {}).status == "PASS"
 
 
@@ -451,7 +451,7 @@ def test_review_post_review_nit_fix_supersedes_hash(proj):
     res = p.root / "reviews" / "constraints" / "resolutions.md"
     hdr = "| ID | Reviewer | Resolution | Ref | By | Reason |\n|---|---|---|---|---|---|\n"
     res.write_text(hdr + "| R1 | reviewer-a | fixed-post-review | abc1234 | author | cite fixed |\n"
-                   "| R3 | reviewer-a | accepted | | owner | within margin |\n")
+                   "| R3 | reviewer-a | accepted | D-000 | owner | within margin |\n")
     f = c / "TPS63001.yaml"
     f.write_text(f.read_text() + "\n# cite fixed after review\n")
     r = run(p, "review:constraints", {})
