@@ -188,6 +188,8 @@ Merging locks the schematic.
 Before the gate: `ohmai review start schematic`, get an independent review at the highest feasible level (skill
 section 3a), resolve every finding in `reviews/schematic/resolutions.md`; `ohmai check review:schematic` must pass. Ref = a commit hash; with `anonymous: true` in `ohmai.yaml` (public repos that may ship as a fresh single commit) also `YYYY-MM-DD <repo-relative evidence file>` or `D-NNN`. Do not assume git history survives a release.
 
+**Fix first.** When an independent review fails or has open findings, fix every finding before anything else; a failed review's findings are issues to fix, not a choice for the owner. Never ask the owner which findings to fix and which to accept. Ask the owner only about a finding that genuinely needs an owner decision: a real design trade-off, a waiver of a hard requirement, an item only the owner can check (mechanical clearance, visual sign-off), or an existing owner-decision category (active ICs, connectors, switches, crystals, board outline). Record it as `pending` with its category (`category: <name>` in Reason), and record `accepted` only with evidence of the owner's acceptance (a `D-NNN` in `docs/decisions.md` or a repo-relative file where the owner approved). `ohmai check review:<phase>` enforces this (docs/REVIEWS.md, "Fix first").
+
 If this gate's `min_independence` cannot be met, try every better level first and document why each was not
 available; only then ask the owner for a waiver (`accepted_independence`, skill section 3a, docs/REVIEWS.md).
 

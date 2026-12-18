@@ -48,6 +48,36 @@ works with any agent (Cursor, Claude Code, others), any model vendor, or a human
    `files_hash`), not the previously generated brief.
 5. `ohmai check review:<phase>` (part of `ohmai check <phase>`) must pass before the gate.
 
+## Fix first: failed review findings are fixed, not handed to the owner
+When an independent review fails or leaves findings open, those findings are issues to fix. The author
+fixes every fixable finding before asking the owner anything about the review, and never asks the owner
+which findings to fix and which to accept (for example "which of L1-L9 should be fixed, and which may be
+accepted as exceptions?").
+
+The owner is asked only about a finding that genuinely needs an owner decision:
+
+| Category (`category:`) | Meaning |
+|---|---|
+| `design-trade-off` | a real design trade-off between valid options |
+| `hard-requirement-waiver` | waiving a hard requirement (an `R-xx`, a datasheet limit, a safety rule) |
+| `owner-check` | an item only the owner can check: mechanical clearance, visual sign-off, a check on real hardware |
+| `active-ic`, `connector`, `switch`, `crystal`, `board-outline` | the existing owner-decision categories (Phase 8: reserve owner prompts for active ICs, connectors, switches, crystals, the board outline, or waiving a hard requirement) |
+
+Aliases such as `trade-off`, `waiver`, `mechanical-clearance` or `visual-sign-off` are accepted.
+
+Resolution entry formats in `reviews/<phase>/resolutions.md`:
+
+- **Owner decision still open** (issue waits on the owner; still blocks the gate):
+  `| L5 | reviewer-a | pending | | owner | category: owner-check; 15 mm clearance above L1 needs the owner's enclosure check |`
+  The category may also be a `Category` column.
+- **Accepted by the owner** (only after the owner actually accepted it):
+  `| F4 | reviewer-a | accepted | D-014 | owner | category: hard-requirement-waiver; owner accepted the bring-up check (D-014) |`
+  Evidence of the owner's acceptance is a decision id `D-NNN` that has an entry in `docs/decisions.md`, or a
+  repo-relative file where the owner approved (for example `reviews/<phase>/owner.md`), in Ref or cited in
+  Reason. This evidence is accepted whether or not `anonymous: true` is set. A commit hash alone is not
+  evidence of an owner decision.
+- **Fixed**: `| L1 | reviewer-a | fixed | <Ref> | author | <what changed> |` (Ref formats as below).
+
 ## References: commit hashes, or evidence/decision ids in anonymous repos
 The Ref column of `resolutions.md` (resolutions `fixed` and `fixed-post-review`) and the optional reviewer-file
 `head:` header field point at the state that resolves a finding or was reviewed.
@@ -109,6 +139,12 @@ owner vouches for it when approving the gate. `safety` stays an agent review plu
 | a YAML file changed only in its top-level `review:` block since the reviewed version (git history) | WARN |
 | `fixed-post-review` on an issue that is not marked `[nit]` | FAIL |
 | an `issue` without a valid resolution (commit must exist; `accepted` needs owner + reason) | FAIL |
+| an `issue` without a resolution, with an invalid `fixed` Ref, or otherwise still to be fixed by the author | FAIL, prefixed by "fix first: N review finding(s) still need a fix by the author ..." |
+| an `issue` resolved `pending` (or `owner-decision`, `ask-owner`, `owner-choice`, `deferred`) without a valid owner-decision category | FAIL: handed to the owner, fix it first |
+| an `issue` resolved `pending` with a valid owner-decision category | FAIL: pending owner decision (blocks until fixed or accepted with evidence) |
+| a `pending` resolution, or a STATUS.md open question (`OQ-...`) naming a finding, that asks the owner to choose between fixing and accepting | FAIL |
+| an `issue` resolved `accepted` (By = owner, Reason) without evidence of the owner's acceptance | FAIL |
+| a `question` resolved `pending` without a category, or marked `accepted` without evidence | WARN |
 | `require_kind: human` set and no valid (current-hash, non-author) review from a `kind: human` reviewer | FAIL |
 | independence weaker than `min_independence` (a larger level number; 1 = most independent), or claimed level better than the identities support | WARN |
 | independence weaker than `min_independence` but listed in `resolutions.md` a complete owner waiver in `accepted_independence` (gate, reviewer, level, files_hash = reviewed and current, by: owner, owner, reason, alternatives_tried) | PASS, with a note |

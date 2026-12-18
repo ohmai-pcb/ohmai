@@ -681,7 +681,11 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
           "- `files_hash` must be the hash above; if the files change, the author regenerates this brief and you",
           "  re-verify and update your hash.",
           f"- The author answers every issue in `reviews/{phase}/resolutions.md` (`fixed` + Ref, or `accepted`",
-          "  by the owner with a reason). You do not write resolutions."]
+          "  by the owner with a reason and evidence of the owner's acceptance). You do not write resolutions.",
+          "- Report each problem as an `issue` to be fixed. Do not frame findings as a choice for the owner",
+          "  between fixing and accepting: the author fixes failed findings first (fix first), and asks the owner",
+          "  only when a finding genuinely needs an owner decision (a design",
+          "  trade-off, a waiver of a hard requirement, or a check only the owner can do)."]
     if gate.note:
         L += ["", "## Note", gate.note]
     p = d / "BRIEF.md"
@@ -697,6 +701,13 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
             "Resolution: `fixed` (Ref = commit hash), `accepted` (By = owner, Reason required), `answered` (questions)\n"
             "`pending` (By = owner; an open owner decision), or `fixed-post-review` (Ref = commit; only for the\n"
             "reviewer's own [nit] issues: the files they name may change after the review without re-verification).\n"
+            "Fix first: a failed review finding is fixed by the author. Never ask the owner which findings to fix\n"
+            "and which to accept. `pending` (an issue waiting on the owner) is only for a real owner decision and\n"
+            "must state its category: `category: <name>` in Reason (or a `Category` column). Categories:\n"
+            + OWNER_CATEGORY_LIST + "\n"
+            + "`accepted` needs By = owner, a Reason and evidence of the owner's acceptance: Ref = a decision id\n"
+            "`D-NNN` recorded in docs/decisions.md, or a repo-relative file where the owner approved (e.g.\n"
+            "reviews/<phase>/owner.md), or that D-NNN / file cited in Reason.\n"
             + (_REF_NOTE_ANON if is_anonymous(project) else _REF_NOTE) + "\n"
             "| ID | Reviewer | Resolution | Ref | By | Reason |\n|----|----------|------------|-----|----|--------|\n",
             encoding="utf-8")
