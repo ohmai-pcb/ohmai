@@ -898,6 +898,24 @@ class Sheet:
         return "\n".join(head + self.out + ['\t(sheet_instances (path "/" (page "1")))\n\t(embedded_fonts no)\n)']) + "\n"
 
 
+def _keep_unowned(path: Path, text: str, sheet: str, warnings: list[str] | None) -> str:
+    """Carry over hand-placed symbols (and their lib_symbols) of an existing sheet that the generator does not own."""
+    if not path.is_file():
+        return text
+    from ohmai.schkeep import preserve_unowned
+
+    try:
+        new, kept = preserve_unowned(path.read_text(encoding="utf-8"), text)
+    except Exception as e:  # noqa: BLE001 (an unreadable old sheet must not break the build)
+        if warnings is not None:
+            warnings.append(f"{sheet}: could not check hand-placed symbols in the existing sheet ({e})")
+        return text
+    if kept and warnings is not None:
+        warnings.append(f"{sheet}: kept {len(kept)} hand-placed symbol(s) not generated from the layout YAML: "
+                        + ", ".join(kept))
+    return new
+
+
 def build(project: Project, layout_dir: Path | None = None, warnings: list[str] | None = None) -> list[Path]:
     """Write every sheet and the root. `warnings` (if given) collects non-fatal findings, e.g. units of a
     multi-unit part deliberately left out (`missing_units: warn`)."""
@@ -934,6 +952,7 @@ def build(project: Project, layout_dir: Path | None = None, warnings: list[str] 
         if warnings is not None:
             warnings += sh.warnings
         f = hw / f"{n}.kicad_sch"
+        text = _keep_unowned(f, text, n, warnings)
         f.write_text(text, encoding="utf-8")
         written.append(f)
     # root: sheet symbols in a column, ports as sheet pins with stub + label (root is exempt from the
@@ -963,7 +982,8 @@ def build(project: Project, layout_dir: Path | None = None, warnings: list[str] 
         out += tail
         y += h + 12.7
     out.append('\t(sheet_instances (path "/" (page "1")))\n\t(embedded_fonts no)\n)')
-    project.schematic.write_text("\n".join(out) + "\n", encoding="utf-8")
+    root_text = _keep_unowned(project.schematic, "\n".join(out) + "\n", "root", warnings)
+    project.schematic.write_text(root_text, encoding="utf-8")
     written.insert(0, project.schematic)
     if errors:
         raise SystemExit("schematic build:\n  " + "\n  ".join(errors))

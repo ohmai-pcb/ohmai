@@ -6,6 +6,25 @@ Historical internal project names are anonymized aliases, not public repositorie
 
 ## Unreleased
 
+- 3D models: `ohmai kicad-libs models` stores fetched official KiCad STEP models in the tracked project library
+  `hardware/lib/OhmAI_Project.3dshapes/` by default (the tool's standard location, no project setting), rewrites
+  board and project-library footprint model references to `${KIPRJMOD}/lib/OhmAI_Project.3dshapes/<file>.step`
+  (timestamped `.bak`), writes `README.md` there with the CC-BY-SA-4.0 and KiCad libraries exception attribution,
+  and moves official files from the legacy gitignored `out/3dmodels/` cache. A missing project-local model is reported
+  as missing locally (never as an upstream 404). Exit status 1 when a referenced model is still missing.
+- `ohmai check 3d-models`: FAIL when kicad-cli's 3D model loader plugins cannot be found, or when a 3D render shows
+  none of the referenced component bodies (compared with a render without models).
+- `handroute.layer_rules` in `hardware/layout.yaml` is accepted (`forbid: true` or `cost: N`, by `box`, `ref` or the
+  whole board, optional `nets`), so layout checks and review briefs load again. The hand router blocks forbidden cells
+  and applies cost penalties; new check `layer-rules` reports existing copper on a forbidden layer (WARN by default).
+- `ohmai check toolchain`: an ohmai newer than an older series helper range (`==0.1.x`) is accepted; a jlcparts
+  database that differs from the lock is a warning with guidance instead of a mismatch failure.
+- `creepage`: PASS when the `.kicad_dru` carries clearance/creepage constraints (enforced by DRC), otherwise SKIPPED
+  with guidance, instead of TODO "not implemented".
+- Cached netlist in `out/` is re-exported when any sheet of the hierarchy changes, not only the root schematic.
+- `ohmai schematic build` keeps hand-placed symbols (for example mounting holes) and their `lib_symbols` entries that
+  the generator does not own, on the root sheet and sub-sheets.
+
 - Review gate references without git history: with `anonymous: true` in `ohmai.yaml`, the `resolutions.md` Ref
   column (`fixed`, `fixed-post-review`) and an optional reviewer-file `head:` accept `YYYY-MM-DD <repo-relative
   evidence file>` or a decision id `D-NNN` besides commit hashes. Projects without the flag still require

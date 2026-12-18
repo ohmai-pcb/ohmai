@@ -1,0 +1,325 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The OhmAI contributors
+"""Tool fixes from layout feedback: project 3D library default, missing-model exit status, 3D render health,
+handroute.layer_rules, toolchain helper range / jlcparts warning, creepage status, netlist cache, preserved
+hand-placed schematic symbols."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+from test_models3d import OFFICIAL, _fp
+
+from ohmai import models3d
+from ohmai.cli import main
+from ohmai.project import find_project
+
+LIB = Path("hardware") / "lib" / "OhmAI_Project.3dshapes"
+
+
+@pytest.fixture
+def proj(tmp_path, monkeypatch):
+    d = tmp_path / "demo"
+    assert main(["new", str(d), "--idea", "x", "--no-git"]) == 0
+    monkeypatch.chdir(d)
+    monkeypatch.delenv("KICAD_CLI", raising=False)
+    return find_project(d)
+
+
+def _pcb(p, *fps):
+    p.pcb.write_text('(kicad_pcb (version 20240108) (generator "x")\n' + "".join(fps) + ")\n")
+
+
+@pytest.fixture
+def fake_net(monkeypatch):
+    have = {"Resistor_SMD.3dshapes/R_0603_1608Metric.step", "Package_SO.3dshapes/MSOP-10_3x3mm_P0.5mm.step"}
+
+    def fetch(tag, rel, dest):
+        if models3d._is_existing_official_step(dest):
+            return True
+        if rel in have:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(OFFICIAL)
+            return True
+        return False
+
+    monkeypatch.setattr(models3d, "_fetch_official_step", fetch)
+
+
+# ---- 1: models go to the tracked project library and are referenced through the project dir ----
+
+def test_models_go_to_tracked_project_library_by_default(proj, fake_net):
+    _pcb(proj, _fp("Resistor_SMD:R_0603_1608Metric", "R1",
+                   "${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"))
+    m = models3d.sync_project_models(proj)
+    lib = proj.root / LIB
+    assert (lib / "R_0603_1608Metric.step").is_file()
+    assert m["models_dir"] == "hardware/lib/OhmAI_Project.3dshapes"
+    text = proj.pcb.read_text()
+    assert '(model "${KIPRJMOD}/lib/OhmAI_Project.3dshapes/R_0603_1608Metric.step"' in text
+    assert "KICAD9_3DMODEL_DIR" not in text
+    assert m["rewritten_references"] and m["rewritten_references"][0]["references"] == 1
+    readme = (lib / "README.md").read_text()
+    assert "CC-BY-SA-4.0" in readme and "KiCad libraries exception" in readme
+    assert "R_0603_1608Metric.step" in readme
+    assert list(proj.pcb.parent.glob("*.bak")), "timestamped backup of the rewritten board"
+    assert not (proj.root / "out" / "3dmodels" / "Resistor_SMD.3dshapes").exists()
+    # second run: nothing to fetch or rewrite, still fine
+    m2 = models3d.sync_project_models(proj)
+    assert m2["total_official_files"] == 0 and not m2["rewritten_references"]
+
+
+def test_legacy_cache_is_moved_into_library(proj, fake_net):
+    legacy = proj.root / "out" / "3dmodels" / "Resistor_SMD.3dshapes"
+    legacy.mkdir(parents=True)
+    (legacy / "R_0603_1608Metric.step").write_text(OFFICIAL)
+    _pcb(proj, _fp("Resistor_SMD:R_0603_1608Metric", "R1",
+                   "${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"))
+    models3d.sync_project_models(proj)
+    assert (proj.root / LIB / "R_0603_1608Metric.step").read_text() == OFFICIAL
+
+
+def test_project_library_footprint_official_ref_rewritten(proj, fake_net):
+    hw = proj.pcb.parent
+    pretty = hw / "lib" / "OhmAI_Project.pretty"
+    pretty.mkdir(parents=True)
+    (hw / "fp-lib-table").write_text('(fp_lib_table\n  (version 7)\n'
+                                     '  (lib (name "OhmAI_Project")(type "KiCad")'
+                                     '(uri "${KIPRJMOD}/lib/OhmAI_Project.pretty")(options "")(descr ""))\n)\n')
+    mod = pretty / "R_0603_1608Metric.kicad_mod"
+    mod.write_text('(footprint "R" (layer "F.Cu")\n  (model "${KICAD9_3DMODEL_DIR}/Resistor_SMD.3dshapes/'
+                   'R_0603_1608Metric.step")\n)\n')
+    _pcb(proj, _fp("TestPoint:TP", "TP1"))
+    models3d.sync_project_models(proj)
+    assert "${KIPRJMOD}/lib/OhmAI_Project.3dshapes/R_0603_1608Metric.step" in mod.read_text()
+
+
+# ---- 2 and 3: project-local paths, --no-dummy, exit status, no literal variable folder ----
+
+def _local_board(p, present=True):
+    hw = p.pcb.parent
+    (hw / "lib" / "OhmAI_Project.3dshapes").mkdir(parents=True, exist_ok=True)
+    if present:
+        (hw / "lib" / "OhmAI_Project.3dshapes" / "R.step").write_text(OFFICIAL)
+    _pcb(p, _fp("Resistor_SMD:R", "R1", "${KIPRJMOD}/lib/OhmAI_Project.3dshapes/R.step"))
+
+
+def test_project_local_models_resolve_and_exit_zero(proj, capsys):
+    _local_board(proj)
+    for extra in ([], ["--no-dummy"]):
+        assert main(["kicad-libs", "models", *extra]) == 0
+        out = capsys.readouterr().out
+        assert "404" not in out and "UNRESOLVED" not in out
+    assert not list((proj.root / "out").rglob("$*"))
+
+
+def test_missing_project_local_model_reported_locally_and_exit_one(proj, capsys):
+    _local_board(proj, present=False)
+    assert main(["kicad-libs", "models", "--no-dummy"]) == 1
+    out = capsys.readouterr().out
+    assert "missing locally" in out and "404" not in out
+    assert not (proj.root / LIB / "R.step").exists()
+    assert not list((proj.root / "out").rglob("$*"))
+    assert main(["kicad-libs", "models", "--json"]) == 1
+
+
+# ---- 4: 3D render health ----
+
+def test_plugin_status_reports_missing_loaders(tmp_path, monkeypatch):
+    from ohmai import render3d
+
+    exe = tmp_path / "pkg" / "usr" / "bin" / "kicad-cli"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setattr(render3d, "plugin_dirs", lambda e=None: [tmp_path / "pkg" / "usr" / "lib" / "kicad" / "plugins" / "3d"])
+    ok, msg, _ = render3d.plugin_status(str(exe))
+    assert not ok and "not found" in msg
+    d = tmp_path / "pkg" / "usr" / "lib" / "kicad" / "plugins" / "3d"
+    d.mkdir(parents=True)
+    (d / "libs3d_plugin_oce.so").write_text("")
+    assert render3d.plugin_status(str(exe))[0]
+
+
+def test_check_3d_models_fails_without_loader_plugins(proj, monkeypatch):
+    from ohmai import kicad, render3d
+    from ohmai.checks import FAIL, run
+
+    _local_board(proj)
+    monkeypatch.setattr(kicad, "kicad_cli", lambda: "/nonexistent/kicad-cli")
+    monkeypatch.setattr(render3d, "plugin_status", lambda exe=None: (False, "3D model loader plugins not found", []))
+    monkeypatch.setattr(render3d, "render_bodies", lambda p: ("skip", "n/a"))
+    r = run(proj, "3d-models", {})
+    assert r.status == FAIL and any("loader plugins" in d for d in r.details)
+
+
+def test_check_3d_models_fails_when_render_has_no_bodies(proj, monkeypatch):
+    from ohmai import kicad, render3d
+    from ohmai.checks import FAIL, run
+
+    _local_board(proj)
+    monkeypatch.setattr(kicad, "kicad_cli", lambda: "/nonexistent/kicad-cli")
+    monkeypatch.setattr(render3d, "plugin_status", lambda exe=None: (True, "found", []))
+    monkeypatch.setattr(render3d, "render_bodies", lambda p: ("missing", "the 3D render shows none of the 1 referenced component bodies"))
+    r = run(proj, "3d-models", {})
+    assert r.status == FAIL and any("none of the" in d for d in r.details)
+
+
+# ---- 5: handroute.layer_rules ----
+
+def _layout(p, rules):
+    (p.pcb.parent / "layout.yaml").write_text(yaml.safe_dump({"handroute": {"layer_rules": rules}}))
+
+
+@pytest.mark.parametrize("rule", [
+    {"name": "no In2 in box", "layers": ["In2.Cu"], "box": [72, 60, 128, 109], "forbid": True},
+    {"name": "avoid In2 in box", "layers": ["In2.Cu"], "box": [72, 60, 128, 109], "cost": 8},
+    {"name": "single layer key", "layer": "In1.Cu", "forbid": True},
+])
+def test_layer_rules_accepted(proj, rule):
+    from ohmai.layout import config as lcfg
+
+    _layout(proj, [rule])
+    cfg = lcfg.load(proj)
+    assert cfg["handroute"]["layer_rules"][0]["layers"]
+
+
+@pytest.mark.parametrize("rule", [
+    {"layers": ["In2.Cu"]},                               # neither forbid nor cost
+    {"layers": ["In2.Cu"], "forbid": True, "cost": 2},    # both
+    {"layers": ["In2.Cu"], "forbid": True, "bogus": 1},
+    {"forbid": True},                                     # no layers
+])
+def test_layer_rules_invalid_rejected(proj, rule):
+    from ohmai.layout import config as lcfg
+
+    _layout(proj, [rule])
+    with pytest.raises(lcfg.ConfigError):
+        lcfg.load(proj)
+
+
+def test_layer_rule_forbid_blocks_and_cost_penalises():
+    import numpy as np
+
+    from ohmai.layout import layerrules
+
+    class G:
+        x0 = y0 = 0.0
+        res = 1.0
+        nx = ny = 10
+
+    cfg = {"handroute": {"layer_rules": [
+        {"layers": ["In2.Cu"], "box": [2, 2, 5, 5], "forbid": True},
+        {"layers": ["B.Cu"], "cost": 3, "nets": "^SIG"}]}}
+    layers = ["F.Cu", "In2.Cu", "B.Cu"]
+    free = {i: np.ones((10, 10), dtype=bool) for i in range(3)}
+    pen = layerrules.apply_to_search(cfg, None, "SIG1", layers, G(), free, np)
+    assert not free[1][3, 3] and free[1][8, 8] and free[0].all()
+    assert pen is not None and pen[2][0, 0] > 0 and pen[0][0, 0] == 0
+    free = {i: np.ones((10, 10), dtype=bool) for i in range(3)}
+    assert layerrules.apply_to_search(cfg, None, "OTHER", layers, G(), free, np) is None
+
+
+# ---- 6: toolchain helper range, jlcparts warning, creepage ----
+
+def test_newer_ohmai_accepted_for_old_series_range():
+    from ohmai.toolchain import _newer_ohmai
+
+    assert _newer_ohmai("0.2.0", "==0.1.x")
+    assert not _newer_ohmai("0.1.3", "==0.1.x")
+    assert not _newer_ohmai("0.0.9", "==0.1.x")
+    assert not _newer_ohmai("0.2.0", ">=0.3")
+
+
+def test_jlcparts_db_mismatch_is_warning():
+    from ohmai.toolchain import verify_entry
+
+    st, msg = verify_entry("jlcparts", {"tier": 1, "version": "db-2026-10-31"}, {"version": "db-2026-12-13"})
+    assert st == "WARN" and "differs from the locked" in msg and "ohmai upgrade jlcparts" in msg
+
+
+def test_creepage_pass_with_dru_rules_and_skip_without(proj):
+    from ohmai.checks import PASS, SKIP, run
+
+    assert run(proj, "creepage", {}).status == SKIP
+    (proj.pcb.parent / "x.kicad_dru").write_text('(version 1)\n(rule "SAFETY" (constraint clearance (min 0.5mm)))\n')
+    r = run(proj, "creepage", {})
+    assert r.status == PASS and "1 clearance" in r.summary
+
+
+# ---- 7: netlist cache invalidated by any sheet ----
+
+def test_netlist_cache_follows_subsheet_changes(proj, monkeypatch):
+    from ohmai.checks import schematic
+
+    root = proj.schematic
+    sub = root.parent / "sub.kicad_sch"
+    root.write_text('(kicad_sch (sheet (property "Sheetname" "sub") (property "Sheetfile" "sub.kicad_sch")))\n')
+    sub.write_text("(kicad_sch)\n")
+    calls = []
+
+    class R:
+        returncode = 0
+        stdout = stderr = ""
+
+    def fake_run(args, log=None, timeout=600, cwd=None):
+        calls.append(args)
+        Path(args[args.index("-o") + 1]).write_text("netlist")
+        return R()
+
+    monkeypatch.setattr(schematic.kicad, "run", fake_run)
+    monkeypatch.setattr(schematic.kicad, "load_failed", lambda r: False)
+    schematic.export_netlist(proj, {})
+    schematic.export_netlist(proj, {})
+    assert len(calls) == 1
+    sub.write_text("(kicad_sch (dnp yes))\n")
+    old = root.stat().st_mtime
+    os.utime(sub, (old + 10, old + 10))
+    schematic.export_netlist(proj, {})
+    assert len(calls) == 2
+
+
+# ---- 8: hand-placed symbols survive regeneration ----
+
+ROOT_OLD = '''(kicad_sch
+	(version 20250114)
+	(lib_symbols
+	(symbol "Mechanical:MountingHole"
+			(pin_names (offset 1.016))
+			(symbol "MountingHole_0_1")
+	)
+	)
+	(sheet (at 1 1) (size 2 2))
+	(symbol (lib_id "Mechanical:MountingHole") (at 160 50 0) (unit 1)
+		(property "Reference" "MH1" (at 160 45 0))
+	)
+	(sheet_instances (path "/" (page "1")))
+)
+'''
+ROOT_NEW = '''(kicad_sch
+	(version 20250114)
+	(lib_symbols)
+	(sheet (at 1 1) (size 2 2))
+	(sheet_instances (path "/" (page "1")))
+)
+'''
+
+
+def test_preserve_hand_placed_root_symbols():
+    from ohmai.schkeep import preserve_unowned
+
+    text, kept = preserve_unowned(ROOT_OLD, ROOT_NEW)
+    assert kept == ["MH1"]
+    assert '(symbol "Mechanical:MountingHole"' in text and '"MH1"' in text
+    again, kept2 = preserve_unowned(text, ROOT_NEW)
+    assert kept2 == ["MH1"] and again.count('"MH1"') == 1
+
+
+def test_generated_symbols_not_duplicated():
+    from ohmai.schkeep import preserve_unowned
+
+    old = ROOT_OLD.replace("MH1", "R1")
+    new = ROOT_NEW.replace("\t(sheet (at 1 1)", '\t(symbol (lib_id "Device:R") (property "Reference" "R1"))\n\t(sheet (at 1 1)')
+    text, kept = preserve_unowned(old, new)
+    assert kept == [] and text == new
