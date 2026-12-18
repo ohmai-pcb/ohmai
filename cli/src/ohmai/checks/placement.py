@@ -101,7 +101,7 @@ def _check_keepout(board: L.Board, item: dict, self_ref: str | None = None) -> t
         b4 = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
         rel = item.get("relative")
         if fp is not None and (rel is True or (rel is None and max(abs(v) for v in b4) < 25.0)):
-            kbox = L._rot_box((min(b4[0], b4[2]), min(b4[1], b4[3]), max(b4[0], b4[2]), max(b4[1], b4[3])), fp.x, fp.y, fp.rot)
+            kbox = L.rot_box((min(b4[0], b4[2]), min(b4[1], b4[3]), max(b4[0], b4[2]), max(b4[1], b4[3])), fp.x, fp.y, fp.rot)
         else:
             kbox = (min(b4[0], b4[2]), min(b4[1], b4[3]), max(b4[0], b4[2]), max(b4[1], b4[3]))
     elif fp is not None and fp.courtyard is not None:

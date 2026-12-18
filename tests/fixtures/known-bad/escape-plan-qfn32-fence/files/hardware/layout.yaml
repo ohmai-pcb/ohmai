@@ -1,0 +1,5 @@
+# FICTIONAL fixture board (ohmai.layout.fixture): a made-up 0.4 mm 32-pin QFN U1, a fence capacitor C1 and a
+# far-end strip J1.
+escape_plan:
+  refs: [U1]
+  pour_nets: ['^GND$']

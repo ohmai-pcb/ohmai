@@ -15,6 +15,7 @@ from pathlib import Path
 from .. import sexp
 from . import dsn as dsn_mod
 from . import grid as grid_mod
+from . import obstacles as obst_mod
 from . import placement as L
 from . import pourgeom
 
@@ -72,12 +73,23 @@ def _pair_clearance(rules: dict, net_a: str | None, net_b: str | None) -> float:
 
 
 
-def _footprint_clearance(rules: dict, *refs: str) -> float:
-    return max((float(cl) for pattern, cl in rules.get("pad_clearances", {}).items()
-                if any(fnmatch.fnmatchcase(ref, pattern) for ref in refs)), default=0.0)
+def _footprint_clearance(rules: dict, *refs: str, pair_ok: bool = False) -> float:
+    """Custom footprint clearance. One-sided rules (`pad_clearances`) apply when any ref matches.
+    Pair rules (`pad_clearances_pair`, from `A.memberOfFootprint('U1') && B.memberOfFootprint('U1')`)
+    apply only when pair_ok is true and every ref is in that footprint — never to foreign copper."""
+    cl = 0.0
+    for pattern, v in (rules.get("pad_clearances") or {}).items():
+        if any(fnmatch.fnmatchcase(ref, pattern) for ref in refs):
+            cl = max(cl, float(v))
+    if pair_ok and refs:
+        for pattern, v in (rules.get("pad_clearances_pair") or {}).items():
+            if all(fnmatch.fnmatchcase(ref, pattern) for ref in refs):
+                cl = max(cl, float(v))
+    return cl
 
 
 def _pad_clearance(rules: dict, net: str, pad) -> float:
+    # A track/via of `net` is not a member of the pad's footprint, so pair rules do not apply.
     return max(_pair_clearance(rules, net, pad.net), _footprint_clearance(rules, pad.ref))
 
 
@@ -221,7 +233,8 @@ def _fanout_escape_ok(
     def _cl(other_net: str, other_pad=None) -> float:
         # Explicit custom footprint rules are never relaxed to an IC toe gap.
         refs = (pad.ref, other_pad.ref) if other_pad is not None else (pad.ref,)
-        explicit = _footprint_clearance(rules, *refs)
+        same_fp = other_pad is not None and getattr(other_pad, "ref", None) == pad.ref
+        explicit = _footprint_clearance(rules, *refs, pair_ok=same_fp)
         # Max of pair clearance and fanout pad_gap so dense QFN toes still clear.
         # Same-footprint pads are already denser than power netclass clearance (0.4 mm
         # pitch vs 0.5 mm BATT); use pad_gap only between toes of this IC.
@@ -368,6 +381,13 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
     ]
     eb = b.edge_box
     zones = _zone_obstacles(pcb)
+    # Escape reservations (escape-plan --write-reservations): other nets' reserved stubs / via sites are
+    # obstacles; a pad's own reservation is same-net copper and never blocks it.
+    from . import escapeplan as _ep
+    fo_reserved = _ep.active_reservations(cfg, b)
+    res_tracks, res_vias = _ep.reservation_copper(fo_reserved)
+    fo_segments = list(b.segments) + res_tracks
+    fo_vias = list(b.vias) + res_vias
 
     escape_specs = fo.get("escape") or []
     target_refs = {spec["ref"] for spec in escape_specs if isinstance(spec, dict) and "ref" in spec}
@@ -433,9 +453,38 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
 
         return sorted(base, key=_away)
 
+    own_sites = {(str(r.get("ref")), str(r.get("pin"))): r for r in fo_reserved if r.get("via")}
+
+    def _try_reserved(pad, planned: list[dict], holes: list, stub_layer: str) -> dict | None:
+        """Steer to the pin's own escape-plan via site first (the plan already staggered it against its
+        neighbours); fall back to the angle search when the site no longer passes the fanout checks."""
+        r = own_sites.get((str(pad.ref), str(pad.num)))
+        if r is None or r.get("net") != pad.net:
+            return None
+        vx, vy = round(float(r["via"][0]), 4), round(float(r["via"][1]), 4)
+        cand_d, cand_h = float(r.get("via_d") or rules["via_d"]), float(r.get("drill") or rules["via_h"])
+        cand_w = float(r.get("width") or thin_stub)
+        if eb and (vx - cand_d / 2 < eb[0] + edge_cl or vx + cand_d / 2 > eb[2] - edge_cl or
+                   vy - cand_d / 2 < eb[1] + edge_cl or vy + cand_d / 2 > eb[3] - edge_cl):
+            return None
+        if any(math.hypot(vx - hx, vy - hy) < (cand_h / 2 + hr + hole_hole) for hx, hy, hr in holes):
+            return None
+        if _fanout_excluded(pad, vx, vy, cand_d, cand_w, circles):
+            return None
+        if not _fanout_escape_ok(pad=pad, vx=vx, vy=vy, via_d=cand_d, stub_w=cand_w, stub_layer=stub_layer,
+                                 rules=rules, all_pads=all_pads, segments=fo_segments, vias=fo_vias, zones=zones,
+                                 planned=planned, pad_gap=pad_gap):
+            return None
+        return {"ref": pad.ref, "pad": pad.num, "net": pad.net, "x": vx, "y": vy, "pad_x": pad.x, "pad_y": pad.y,
+                "layer": stub_layer, "size": cand_d, "drill": cand_h, "width": cand_w, "via_relaxed": False,
+                "reserved_site": True}
+
     def _try_place(pad, planned: list[dict], holes: list, n_ang: int | None = None) -> dict | None:
         stub_layer = pad.layers[0] if pad.layers else "F.Cu"
         n_ang = int(n_ang or angles)
+        site = _try_reserved(pad, planned, holes, stub_layer)
+        if site is not None:
+            return site
         for attempt_i, (cand_d, cand_h, cand_w) in enumerate(_size_attempts_for(pad)):
             for r_step in steps:
                 dist = max(pad.w, pad.h) / 2 + cand_d / 2 + r_step
@@ -451,7 +500,7 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
                         continue
                     if not _fanout_escape_ok(
                         pad=pad, vx=vx, vy=vy, via_d=cand_d, stub_w=cand_w, stub_layer=stub_layer,
-                        rules=rules, all_pads=all_pads, segments=b.segments, vias=b.vias, zones=zones,
+                        rules=rules, all_pads=all_pads, segments=fo_segments, vias=fo_vias, zones=zones,
                         planned=planned, pad_gap=pad_gap,
                     ):
                         continue
@@ -498,7 +547,7 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
                         continue
                     if not _fanout_escape_ok(
                         pad=pad_a, vx=ax, vy=ay, via_d=da, stub_w=wa, stub_layer=stub_layer_a,
-                        rules=rules, all_pads=all_pads, segments=b.segments, vias=b.vias, zones=zones,
+                        rules=rules, all_pads=all_pads, segments=fo_segments, vias=fo_vias, zones=zones,
                         planned=planned, pad_gap=pad_gap,
                     ):
                         continue
@@ -635,6 +684,7 @@ def run_fanout(cfg: dict, staged: Path | None = None, dry_run: bool = False,
         "dry_run": dry_run,
         "vias_added": len(planned_vias),
         "vias_relaxed": sum(1 for v in planned_vias if v.get("via_relaxed")),
+        "reserved_sites": sum(1 for v in planned_vias if v.get("reserved_site")),
         "vias": planned_vias,
         "skipped": skipped,
         "skipped_count": len(skipped),
@@ -1580,13 +1630,18 @@ def run_handroute(
         target_nets = _sort_handroute_nets(rules, list(target_nets))
         res = float((cfg.get("grid") or {}).get("res", 0.05))
         eb = board.edge_box or (95.0, 95.0, 125.0, 155.0)
-        layers = list(cfg.get("signal_layers") or ["F.Cu", "B.Cu"])
+        from . import layers as layers_mod
+        layers = layers_mod.routing_layers(cfg, pcb)
         routed: dict[str, list[dict]] = {}
         remaining_islands: dict[str, int] = {}
         initial_islands: dict[str, int] = {}
         # Copper laid earlier in this call — later nets must clear it.
         fresh_tracks: list[dict] = []
         fresh_vias: list[dict] = []
+        # Escape reservations (ohmai layout escape-plan --write-reservations): other nets' reserved stubs and
+        # via sites stay free. Only consumed when the sidecar exists.
+        from . import escapeplan as _ep
+        reserved = _ep.active_reservations(cfg, board)
         import numpy as np
 
         hr = cfg.get("handroute") or {}
@@ -1630,181 +1685,26 @@ def run_handroute(
                 float(rules.get("hole_hole", rules.get("hole_to_hole", 0.25))),
                 res,
             )
-            cost_mult = {
-                li: (1.0 if li == 0 else float((hr.get("inner") or {}).get("cost", 4.0)))
-                for li in layer_idxs
-            }
+            # Equal layer weight unless the project says otherwise (handroute.inner.cost / layer_cost).
+            cost_mult = layers_mod.layer_costs(cfg, layers)
+            rule_pen = layers_mod.rule_penalty(cfg, board, net_name, layers, g)
+            plane_idx = [i for i, n in enumerate(layers) if n in layers_mod.plane_layers(cfg)]
             best = None  # (remaining, track_w, paths) — prefer fewer remaining islands
             for track_w in try_widths:
                 if budget.reason:
                     stop_reasons[net_name] = budget.reason
                     break
-                free = {li: np.ones((g.ny, g.nx), dtype=bool) for li in layer_idxs}
-                viaok = np.ones((g.ny, g.nx), dtype=bool)
-                xs = g.x0 + (np.arange(g.nx) + 0.5) * g.res
-                ys = g.y0 + (np.arange(g.ny) + 0.5) * g.res
-
-                def edge_legal(radius, xs=xs, ys=ys):
-                    margin = float(rules.get("edge") or 0) + radius
-                    return ((ys[:, None] >= eb[1] + margin) & (ys[:, None] <= eb[3] - margin)
-                            & (xs[None, :] >= eb[0] + margin) & (xs[None, :] <= eb[2] - margin))
-
-                for li in layer_idxs:
-                    free[li] &= edge_legal(track_w / 2)
-                viaok &= edge_legal(via_d_net / 2)
-
-                def _block_rect(li: int, x0: float, y0: float, x1: float, y1: float,
-                                _free=free, g=g) -> None:
-                    ix0, iy0 = g.cell(x0, y0)
-                    ix1, iy1 = g.cell(x1, y1)
-                    xa, xb = sorted((ix0, ix1))
-                    ya, yb = sorted((iy0, iy1))
-                    xa, xb = max(0, xa), min(g.nx - 1, xb)
-                    ya, yb = max(0, ya), min(g.ny - 1, yb)
-                    if xa <= xb and ya <= yb:
-                        _free[li][ya : yb + 1, xa : xb + 1] = False
-
-                def _block_viaok(x0: float, y0: float, x1: float, y1: float,
-                                 _viaok=viaok, g=g) -> None:
-                    ix0, iy0 = g.cell(x0, y0)
-                    ix1, iy1 = g.cell(x1, y1)
-                    xa, xb = sorted((ix0, ix1))
-                    ya, yb = sorted((iy0, iy1))
-                    xa, xb = max(0, xa), min(g.nx - 1, xb)
-                    ya, yb = max(0, ya), min(g.ny - 1, yb)
-                    if xa <= xb and ya <= yb:
-                        _viaok[ya : yb + 1, xa : xb + 1] = False
-
-                def _block_disk(li: int, x: float, y: float, r: float) -> None:
-                    _block_rect(li, x - r, y - r, x + r, y + r)
-
-                def _block_thick_seg(li: int, x0: float, y0: float, x1: float, y1: float,
-                                     half: float) -> None:
-                    length = math.hypot(x1 - x0, y1 - y0)
-                    n = max(1, int(math.ceil(length / max(res * 0.5, 1e-6))))
-                    for i in range(n + 1):
-                        t = i / n
-                        _block_disk(li, x0 + t * (x1 - x0), y0 + t * (y1 - y0), half)
-
-                def _block_shape(shape, array, g=g):
-                    from shapely import intersects_xy
-
-                    x0, y0, x1, y1 = shape.bounds
-                    ix0, iy0 = g.cell(x0, y0)
-                    ix1, iy1 = g.cell(x1, y1)
-                    xa, xb = max(0, ix0), min(g.nx - 1, ix1)
-                    ya, yb = max(0, iy0), min(g.ny - 1, iy1)
-                    if xa <= xb and ya <= yb:
-                        ys, xs = np.mgrid[ya:yb + 1, xa:xb + 1]
-                        mask = intersects_xy(shape, g.x0 + (xs + 0.5) * g.res,
-                                             g.y0 + (ys + 0.5) * g.res)
-                        array[ya:yb + 1, xa:xb + 1] &= ~mask
-
-                from shapely.geometry import LineString, Polygon, box
-
-                # Inflate obstacles by clearance + half our track width so wide power tracks don't short.
-                for op in board.pads():
-                    if _same_net(op.net, net_name):
-                        continue
-                    grow = _pad_clearance(rules, net_name, op) + track_w / 2
-                    for li, lay in enumerate(layers):
-                        if (not op.layers) or lay in op.layers or "*.Cu" in op.layers:
-                            _block_rect(
-                                li,
-                                op.box[0] - grow,
-                                op.box[1] - grow,
-                                op.box[2] + grow,
-                                op.box[3] + grow,
-                            )
-                    via_grow = _pad_clearance(rules, net_name, op) + via_d_net / 2
-                    _block_viaok(
-                        op.box[0] - via_grow,
-                        op.box[1] - via_grow,
-                        op.box[2] + via_grow,
-                        op.box[3] + via_grow,
-                    )
-                for seg in board.segments:
-                    if _same_net(seg.net, net_name):
-                        continue
-                    if seg.layer not in layers:
-                        continue
-                    li = layers.index(seg.layer)
-                    grow = seg.width / 2 + _pair_clearance(rules, net_name, seg.net) + track_w / 2
-                    _block_thick_seg(li, seg.x0, seg.y0, seg.x1, seg.y1, grow)
-                    via_grow = seg.width / 2 + _pair_clearance(rules, net_name, seg.net) + via_d_net / 2
-                    _block_shape(LineString([(seg.x0, seg.y0), (seg.x1, seg.y1)]).buffer(via_grow), viaok)
-                for v in board.vias:
-                    if _same_net(v.net, net_name):
-                        continue
-                    grow = v.size / 2 + _pair_clearance(rules, net_name, v.net) + track_w / 2
-                    for li in layer_idxs:
-                        _block_disk(li, v.x, v.y, grow)
-                    via_grow = max(v.size / 2 + _pair_clearance(rules, net_name, v.net) + via_d_net / 2,
-                                   v.drill / 2 + float(nc["via_h"]) / 2 + float(rules.get("hole_hole", 0.25)))
-                    _block_viaok(v.x-via_grow, v.y-via_grow, v.x+via_grow, v.y+via_grow)
-                # Protect foreign power pours as actual polygons, not AABBs. Ground
-                # planes may be repoured around routes; native DRC still checks that
-                # doing so does not disconnect them or any other net.
-                for z in getattr(board, "zones", []) or []:
-                    if getattr(z, "filled", True):
-                        if _same_net(z.net, net_name) or z.net in (cfg.get("planes") or {}):
-                            continue
-                        points = getattr(z, "polygon", None)
-                        shape = Polygon(points) if points else box(*z.box)
-                        if not shape.is_valid:
-                            shape = shape.buffer(0)
-                        if shape.is_empty:
-                            continue
-                        clearance = _pair_clearance(rules, net_name, z.net)
-                        if z.layer in layers:
-                            _block_shape(shape.buffer(clearance + track_w / 2), free[layers.index(z.layer)])
-                        _block_shape(shape.buffer(clearance + via_d_net / 2), viaok)
-                        continue
-                    if z.layer not in layers:
-                        continue
-                    li = layers.index(z.layer)
-                    grow = _pair_clearance(rules, net_name, z.net) + track_w / 2
-                    _block_rect(
-                        li,
-                        z.box[0] - grow,
-                        z.box[1] - grow,
-                        z.box[2] + grow,
-                        z.box[3] + grow,
-                    )
-                    via_grow = _pair_clearance(rules, net_name, z.net) + via_d_net / 2
-                    _block_viaok(
-                        z.box[0] - via_grow,
-                        z.box[1] - via_grow,
-                        z.box[2] + via_grow,
-                        z.box[3] + via_grow,
-                    )
-                for seg in fresh_tracks:
-                    if _same_net(seg["net"], net_name):
-                        continue
-                    if seg["layer"] not in layers:
-                        continue
-                    li = layers.index(seg["layer"])
-                    grow = float(seg["width"]) / 2 + _pair_clearance(rules, net_name, seg["net"]) + track_w / 2
-                    _block_thick_seg(li, seg["x0"], seg["y0"], seg["x1"], seg["y1"], grow)
-                    via_grow = float(seg["width"]) / 2 + _pair_clearance(rules, net_name, seg["net"]) + via_d_net / 2
-                    _block_shape(LineString([(seg["x0"], seg["y0"]), (seg["x1"], seg["y1"])]).buffer(via_grow), viaok)
-                for v in fresh_vias:
-                    if _same_net(v["net"], net_name):
-                        continue
-                    grow = float(v["size"]) / 2 + _pair_clearance(rules, net_name, v["net"]) + track_w / 2
-                    for li in layer_idxs:
-                        _block_disk(li, v["x"], v["y"], grow)
-                    via_grow = max(float(v["size"]) / 2 + _pair_clearance(rules, net_name, v["net"]) + via_d_net / 2,
-                                   float(v["drill"]) / 2 + float(nc["via_h"]) / 2 + float(rules.get("hole_hole", 0.25)))
-                    _block_viaok(v["x"]-via_grow, v["y"]-via_grow, v["x"]+via_grow, v["y"]+via_grow)
-
+                # Foreign copper, pours, keepouts and the board edge, inflated by clearance + half our
+                # track width (via diameter for via centres) so wide power tracks don't short.
+                obstacles = obst_mod.build(
+                    board, net_name, layers, rules, g, eb, track_w, via_d_net, float(nc["via_h"]),
+                    planes=cfg.get("planes") or {}, fresh_tracks=fresh_tracks, fresh_vias=fresh_vias,
+                    reservations=reserved, pour_vias=bool(hr.get("pour_vias", False)),
+                ) + layers_mod.rule_obstacles(cfg, board, net_name, layers, g)
+                free, viaok = obst_mod.rasterize(obstacles, g, layer_idxs)
                 # Never reopen foreign clearance envelopes under own copper. Pads
                 # already inside a safety envelope may have no legal escape; do not
                 # manufacture an unsafe route by marking their interior free again.
-
-                # handroute.layer_rules: forbid blocks cells on the ruled layers, cost adds a per-cell penalty
-                from . import layerrules
-                rule_pen = layerrules.apply_to_search(cfg, board, net_name, layers, g, free, np)
 
                 # A grid centre can barely touch a pad/track. Extend route ends
                 # into its eroded copper core rather than trusting that sliver.
@@ -1829,6 +1729,15 @@ def run_handroute(
                             via_cost, pitch, pen=rule_pen, max_expand=int(hr.get("max_expand", 2_500_000)),
                             budget=budget,
                         )
+                        if path and plane_idx and layers_mod.run_violations(cfg, layers,
+                                                                            grid_mod.simplify(path, g.xy)):
+                            # Too long on a dedicated plane layer: retry without the plane layers.
+                            nop = {li: (np.zeros_like(a) if li in plane_idx else a) for li, a in free.items()}
+                            path = grid_mod.astar(
+                                nop, viaok, starts, goals, layer_idxs, cost_mult, res,
+                                via_cost, pitch, pen=rule_pen, max_expand=int(hr.get("max_expand", 2_500_000)),
+                                budget=budget,
+                            )
                         if not path:
                             continue
                         path_cells = set(path)
@@ -1900,6 +1809,23 @@ def run_handroute(
                 routed[net_name] = segs
                 fresh_tracks.extend(segs)
                 fresh_vias.extend(net_vias)
+
+        # Why did nets stay split? Name the blockers and confirmed small unblocks (ohmai layout why-blocked).
+        blocked = {}
+        diag_left = int(hr.get("diagnose_nets", 4) or 0)
+        for net_name in target_nets:
+            if diag_left <= 0:
+                break
+            if remaining_islands.get(net_name, 0) < 2 or net_name in unattempted or net_name in stop_reasons:
+                continue
+            diag_left -= 1
+            from . import blocked as blocked_mod
+
+            try:
+                blocked[net_name] = blocked_mod.diagnose(cfg, net_name, board=board, fresh_tracks=fresh_tracks,
+                                                         fresh_vias=fresh_vias)
+            except Exception as error:  # diagnosis must never break routing
+                blocked[net_name] = {"net": net_name, "status": "error", "error": str(error)}
 
         fresh_track_list = [s for segs in routed.values() for s in segs]
         all_tracks = list(keep_tracks) + fresh_track_list
@@ -1981,6 +1907,7 @@ def run_handroute(
             "vias_added": len(fresh_vias),
             "fanout_carried": len(carry_fanout),
             "routes": routed,
+            "blocked": blocked,
         }
 
     raise ValueError(f"unknown handroute action '{action}'")

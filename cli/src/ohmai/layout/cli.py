@@ -288,10 +288,165 @@ def cmd_handroute(a) -> int:
             print(f"handroute {a.action}: routed {len(res['routed_nets'])} net(s), {res['segments_added']} segment(s)")
             if res.get("budget_exhausted"):
                 print(f"handroute stopped: {res['budget_exhausted']} (partial, not complete)", file=sys.stderr)
+            if res.get("blocked"):
+                from ohmai.layout import blocked
+
+                for rep in res["blocked"].values():
+                    print(blocked.format_text(rep) if "error" not in rep else
+                          f"why-blocked {rep['net']}: diagnosis failed: {rep['error']}")
             if res.get("proposal_rejected"):
                 print("handroute rejected: native DRC found narrow connections, illegal copper or worse nets; no copper written",
                       file=sys.stderr)
     return 1 if res.get("budget_exhausted") or res.get("proposal_rejected") else 0
+
+
+def cmd_escape_plan(a) -> int:
+    from ohmai.layout import escapeplan as E
+    from ohmai.layout import placement as L
+
+    p = _project()
+    cfg = _cfg(p, a)
+    if (a.board or getattr(a, "staged", None)) and (a.apply_unblock or a.write_reservations):
+        print("ohmai layout escape-plan: --apply-unblock / --write-reservations work on the project board only "
+              "(drop --board / --staged)", file=sys.stderr)
+        return 2
+    staged = _resolve_staged(p, cfg, getattr(a, "staged", None))
+    if a.board:
+        cfg["board"] = str(Path(a.board).resolve())
+    elif staged is not None:
+        cfg["board"] = str(staged)
+    refs = [r.strip() for r in (a.refs or "").split(",") if r.strip()] or list((cfg.get("escape_plan") or {}).get("refs") or [])
+    if not refs:
+        print("ohmai layout escape-plan: name the parts (REF[,REF2]) or set layout.yaml escape_plan.refs", file=sys.stderr)
+        return 2
+    if a.apply_unblock and a.unrouted:
+        print("ohmai layout escape-plan: --apply-unblock plans against the real copper (drop --unrouted)", file=sys.stderr)
+        return 2
+    results = []
+    try:
+        board = L.load(Path(cfg["board"]))
+        if a.unrouted:
+            board = E.without_routing(board, cfg)
+        for ref in refs:
+            res = E.plan(cfg, ref, board)
+            if not a.no_moves:
+                res["feedback"] = E.placement_feedback(cfg, board, res, include_ics=a.include_ics)
+            if a.apply_unblock and res["unescaped"]:
+                res["apply"] = E.apply_feedback(cfg, res, res.get("feedback") or [], dry_run=a.dry_run,
+                                                native=not a.no_native)
+                if res["apply"].get("applied"):
+                    board = L.load(Path(cfg["board"]))
+                    res["after_apply"] = E.plan(cfg, ref, board)
+            results.append(res)
+        if a.write_reservations:
+            final = [r.get("after_apply") or r for r in results]
+            path = E.write_reservations(cfg, final, Path(cfg["board"]))
+            for r in results:
+                r["reservations"] = str(path)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"ohmai layout escape-plan: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(results[0] if len(results) == 1 else results, indent=2))
+    else:
+        for res in results:
+            print(E.format_text(res, res.get("feedback")))
+            ap = res.get("apply")
+            if ap:
+                print(f"  apply: {ap['summary']}" if ap.get("applied") or (ap.get("dry_run") and ap.get("summary"))
+                      else f"  apply: not applied - {ap.get('reason')}")
+                for q in ap.get("owner_questions") or []:
+                    print(f"  owner question: {q}")
+            if res.get("after_apply"):
+                print("  after apply: " + E.format_text(res["after_apply"]).splitlines()[0])
+            if res.get("reservations"):
+                print(f"  reservations: {res['reservations']}")
+    if a.apply_unblock:
+        return 0 if all(not r["unescaped"] or (r.get("apply") or {}).get("applied")
+                        or (a.dry_run and (r.get("apply") or {}).get("summary")) for r in results) else 1
+    return 0
+
+
+def cmd_why_blocked(a) -> int:
+    from ohmai.layout import blocked
+
+    p = _project()
+    cfg = _cfg(p, a)
+    if a.board and a.apply_unblock:
+        print("ohmai layout why-blocked: --apply-unblock works on the project board only (drop --board)", file=sys.stderr)
+        return 2
+    staged = _resolve_staged(p, cfg, getattr(a, "staged", None))
+    if a.board:
+        cfg["board"] = str(Path(a.board).resolve())
+    elif staged is not None:
+        if a.apply_unblock:
+            print("ohmai layout why-blocked: --apply-unblock works on the project board only (drop --staged)",
+                  file=sys.stderr)
+            return 2
+        cfg["board"] = str(staged)
+    nets = [n.strip() for n in a.net.split(",") if n.strip()]
+    if (a.from_ or a.to) and len(nets) != 1:
+        print("ohmai layout why-blocked: --from/--to need exactly one --net", file=sys.stderr)
+        return 2
+    reports = []
+    try:
+        for net in nets:
+            rep = blocked.diagnose(cfg, net, frm=a.from_, to=a.to, track_w=a.width, moves=not a.no_moves,
+                                   include_ics=a.include_ics, try_moves=blocked.parse_moves(a.try_move)
+                                   if a.try_move else None, time_budget=a.time_budget, quick=a.quick)
+            if a.apply_unblock and rep.get("status") == "blocked":
+                rep["apply"] = blocked.apply_unblock(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
+            reports.append(rep)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"ohmai layout why-blocked: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(reports[0] if len(reports) == 1 else reports, indent=2))
+    else:
+        for rep in reports:
+            print(blocked.format_text(rep))
+            ap = rep.get("apply")
+            if ap:
+                print(f"  apply: {ap['summary']}" if ap.get("applied") or (ap.get("dry_run") and ap.get("summary"))
+                      else f"  apply: not applied - {ap.get('reason')}")
+    if a.apply_unblock:
+        return 0 if all(r.get("status") != "blocked" or (r.get("apply") or {}).get("applied")
+                        or (a.dry_run and (r.get("apply") or {}).get("summary")) for r in reports) else 1
+    return 0
+
+
+def cmd_reroute_region(a) -> int:
+    from ohmai.layout import reroute
+
+    p = _project()
+    cfg = _cfg(p, a)
+    nets = [n.strip() for n in a.ripup.split(",") if n.strip()]
+    if not nets:
+        print("ohmai layout reroute-region: --ripup needs at least one net", file=sys.stderr)
+        return 2
+    try:
+        rep = reroute.reroute_region(cfg, a.region, nets, margin=a.margin, rip_fanout=a.rip_fanout,
+                                     rip_fanout_power=a.rip_fanout_power, moves=not a.no_moves, rounds=a.rounds,
+                                     time_budget=a.time_budget)
+        res = None
+        if rep["status"] in ("connected", "improved"):
+            res = reroute.commit(cfg, rep, dry_run=a.dry_run, native=not a.no_native)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"ohmai layout reroute-region: {e}", file=sys.stderr)
+        return 1
+    if a.json:
+        out = {k: v for k, v in rep.items() if k != "plan"}
+        out["plan"] = {k: (len(v) if isinstance(v, list) else v) for k, v in rep["plan"].items()}
+        out["result"] = res
+        out["ok"] = not rep.get("failed") and bool(res is None or res.get("ok"))
+        print(json.dumps(out, indent=2, default=str))
+    else:
+        print(reroute.format_text(rep, res))
+        if rep.get("failed"):
+            print(f"ohmai layout reroute-region: FAILED ({rep['status']}); the board is unchanged", file=sys.stderr)
+    if res is None:
+        return 1     # restored / timeout / no_path / regression / conflict / stale_refs: nothing written
+    return 0 if res.get("ok") and (res.get("applied") or a.dry_run or res.get("note")) else 1
 
 
 def cmd_apply_changes(a) -> int:
@@ -433,6 +588,53 @@ def add_parser(sub) -> None:
     sk.add_argument("--json", action="store_true")
     sk.set_defaults(fn=cmd_silk)
 
+    wb = ls.add_parser("why-blocked", help="why a net's handroute is blocked: blocker classes and confirmed small unblocks",
+                       description="Read-only diagnosis (docs/LAYOUT.md 'Blocked routes and autonomy bands'). "
+                                   "--apply-unblock applies only an in-band move from layout.yaml autonomous_moves.")
+    wb.add_argument("--net", required=True, help="net name (comma-separated for several)")
+    wb.add_argument("--from", dest="from_", metavar="REF[.PAD]|X,Y", help="island to start from (default: closest split pair)")
+    wb.add_argument("--to", metavar="REF[.PAD]|X,Y", help="island to reach")
+    wb.add_argument("--board", help=".kicad_pcb to diagnose (default: project board; read-only)")
+    wb.add_argument("--staged", nargs="?", const="auto", help="diagnose the staged copy instead of the live board")
+    wb.add_argument("--width", type=float, help="track width, mm (default: narrowest width handroute tries)")
+    wb.add_argument("--no-moves", action="store_true", help="skip part-move candidates (faster)")
+    wb.add_argument("--time-budget", type=float, metavar="S",
+                    help="wall-clock budget per net in seconds (default: handroute.diagnose_seconds, 30)")
+    wb.add_argument("--quick", action="store_true",
+                    help="blockers and flood-fill checks only: one A* confirmation, no joint rip + move search")
+    wb.add_argument("--try-move", metavar="REF:DX,DY[;REF:DX,DY]",
+                    help="also evaluate this move set (mm, +y = south): courtyards of all parts, copper and edge as "
+                         "hard constraints, then whether it opens the route")
+    wb.add_argument("--include-ics", action="store_true", help="also try moving non-passive parts (never in band unless ics_mm > 0)")
+    wb.add_argument("--apply-unblock", action="store_true",
+                    help="apply the best in-band part move via apply-changes and append a D-entry to docs/decisions.md")
+    wb.add_argument("--dry-run", action="store_true", help="with --apply-unblock: full validation, no board write")
+    wb.add_argument("--no-native", action="store_true",
+                    help="with --apply-unblock: local clearance check only, no KiCad refill/DRC (not recommended)")
+    wb.add_argument("--json", action="store_true")
+    wb.set_defaults(fn=cmd_why_blocked)
+
+    ep = ls.add_parser("escape-plan", help="reserve a legal escape (stub or via site) for every signal pin of fine-pitch ICs",
+                       description="Joint escape planning for QFN/QFP/DFN/SOIC-class parts (docs/LAYOUT.md 'Escape "
+                                   "planning'). Read-only unless --write-reservations or --apply-unblock.")
+    ep.add_argument("refs", nargs="?", metavar="REF[,REF2]", help="parts to plan (default: layout.yaml escape_plan.refs)")
+    ep.add_argument("--board", help=".kicad_pcb to plan on (default: project board; read-only)")
+    ep.add_argument("--staged", nargs="?", const="auto", help="plan on the staged copy instead of the live board")
+    ep.add_argument("--unrouted", action="store_true",
+                    help="ignore existing signal tracks/vias (pour nets keep theirs): plan as if before routing")
+    ep.add_argument("--no-moves", action="store_true", help="skip placement feedback (part-move suggestions)")
+    ep.add_argument("--include-ics", action="store_true", help="also try moving non-passive parts")
+    ep.add_argument("--write-reservations", action="store_true",
+                    help="write the plan to the reservations sidecar (escape_plan.reservations) that handroute and "
+                         "fanout respect")
+    ep.add_argument("--apply-unblock", action="store_true",
+                    help="apply the best in-band placement move via apply-changes and append a D-entry")
+    ep.add_argument("--dry-run", action="store_true", help="with --apply-unblock: full validation, no board write")
+    ep.add_argument("--no-native", action="store_true",
+                    help="with --apply-unblock: local clearance check only, no KiCad refill/DRC (not recommended)")
+    ep.add_argument("--json", action="store_true")
+    ep.set_defaults(fn=cmd_escape_plan)
+
     ac = ls.add_parser("apply-changes", help="validate/apply a versioned layout transaction with native refill/DRC rollback")
     ac.add_argument("change_list")
     ac.add_argument("--dry-run", action="store_true", help="run full validation and DRC without changing the board")
@@ -464,6 +666,32 @@ def add_parser(sub) -> None:
     cu.add_argument("--method", choices=["ipc2152", "ipc2221"], default="ipc2152")
     cu.add_argument("--json", action="store_true")
     cu.set_defaults(fn=cmd_current)
+
+    rr = ls.add_parser("reroute-region", help="regional rip-up: rip the listed nets in a region, replan them together "
+                       "(escape-plan seeds + handroute A*), commit as ONE apply-changes transaction",
+                       description="Prefer this over routing nets one at a time when nets fight over the same pins "
+                                   "(docs/LAYOUT.md 'Regional rip-up'). Rolls back entirely when refill, DRC or the "
+                                   "gate (islands per net, escape-plan) fails.")
+    rr.add_argument("--region", required=True, metavar="REF|X0,Y0,X1,Y1", help="part (courtyard + margin) or box, mm")
+    rr.add_argument("--ripup", required=True, metavar="NET[,NET..]", help="nets whose copper in the region is replanned")
+    rr.add_argument("--margin", type=float, help="mm around a REF region (default: layout.yaml reroute.margin, 2.0)")
+    rr.add_argument("--rip-fanout", action="store_true",
+                    help="also rip pad-to-via fanout stubs of the region's parts (protected nets are never "
+                         "included; their nets join the replan)")
+    rr.add_argument("--rip-fanout-power", action="store_true",
+                    help="accepted for compatibility; protected nets (planes, pours, critical/hot loops, "
+                         "locked copper, power/switching classes, reroute.protected_nets) are still never "
+                         "ripped by --rip-fanout — name them in --ripup to rip them, which warns")
+    rr.add_argument("--rounds", type=int, help="replan rounds, failed nets first (default: reroute.rounds, 3)")
+    rr.add_argument("--no-moves", action="store_true", help="no in-band passive moves inside the transaction")
+    rr.add_argument("--time-budget", type=float, metavar="S",
+                    help="wall-clock budget for the replan in seconds (default: reroute.time_budget, 60); on hit the "
+                         "result is status: timeout and nothing is written")
+    rr.add_argument("--dry-run", action="store_true", help="show the plan and validate the change list; no board write")
+    rr.add_argument("--no-native", action="store_true",
+                    help="local writer + gate only, no KiCad refill/DRC (not recommended)")
+    rr.add_argument("--json", action="store_true")
+    rr.set_defaults(fn=cmd_reroute_region)
 
     hr = ls.add_parser("handroute", help="grid A* for tail nets (thin-first by netclass width; prefer pours then retry missed nets), freeze, staged apply")
     hr.add_argument("action", nargs="?", default="status", choices=["status", "route", "freeze", "apply"])
