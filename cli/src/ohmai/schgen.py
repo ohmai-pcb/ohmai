@@ -20,6 +20,10 @@ functional block:
     connect: [[U1.60, U2.1]]          # extra wires between two pins (L-route, optional 'route' waypoints)
     flags: [{net: VSYS, to: C20.1}]   # PWR_FLAG on a point (ERC: power input driven)
 
+Multi-unit symbols (dual comparator, op-amp, gates): declare the part once with `units:` (unit letter,
+number or `power` -> {nets: {pin: net}}) and place each unit with `{ref: U6, unit: A, at: [...]}`; the sheet
+gets one `(unit N)` instance per unit under one reference. See template/hardware/gen/layout/README.md.
+
 Every IC/passive pin connection inside a block is a real orthogonal wire. Pins whose net is a power net
 get a power symbol; nets used by another block get a hierarchical label; anything else gets a local
 label, which `ohmai check readability` rejects unless allow-listed (long buses). Library symbols are
@@ -44,6 +48,25 @@ NS = uuid.UUID("6b1f3c2e-8d4a-4f7e-9c11-0a5e7d2b9f00")
 STUB = 2.54
 PAPER = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420)}
 GROUND_RE = re.compile(r"^(GND|VSS|AGND|DGND|PGND|GNDA|GNDD|GNDPWR)", re.I)
+
+
+def unit_letter(n: int) -> str:
+    """KiCad's default unit name: 1 -> A ... 26 -> Z, 27 -> AA."""
+    s = ""
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def intent_nets(part: dict) -> dict[str, str]:
+    """pin -> net a spec part intends, flat for an ordinary part, merged over `units:` and `nets:` otherwise."""
+    out = {str(k): str(v) for k, v in ((part or {}).get("nets") or {}).items()}
+    units = (part or {}).get("units") or {}
+    for spec in (units.values() if isinstance(units, dict) else units):
+        for k, v in ((spec or {}).get("nets") or {}).items() if isinstance(spec, dict) else ():
+            out[str(k)] = str(v)
+    return out
 
 
 def U(*k) -> str:
@@ -167,7 +190,11 @@ def _pt(x, y):
 class Sheet:
     def __init__(self, name: str, spec: dict, lib: Lib, ports: set[str], path: str, project: str, pwr_counter):
         self.name, self.spec, self.lib, self.ports, self.path, self.project = name, spec, lib, ports, path, project
-        self.parts: dict = spec.get("parts") or {}
+        self.raw_parts: dict = spec.get("parts") or {}
+        self.parts: dict = {}         # placeable instances: a multi-unit part becomes one entry per declared unit
+        self.multi: dict[str, dict[int, str]] = {}  # multi-unit ref -> {unit number: instance key "REF:n"}
+        self.placed: list = []        # (instance key, place item) in spec order
+        self.warnings: list[str] = []
         self.power: dict = spec.get("power") or {}
         self.syms: dict = {}
         self.pos: dict = {}
@@ -181,6 +208,158 @@ class Sheet:
         self.used_libs: set[str] = set()
         self.mirror: dict = {}
         self.extra_pins: list = []  # power symbol / flag pin points (junction counting)
+        self._expand_units()
+
+    # ---- multi-unit parts
+    def _expand_units(self):
+        """Turn `parts:` into placeable instances. A part with `units:` becomes one instance per declared
+        unit (key "REF:n", each with that unit's pin nets); everything else stays one instance per ref.
+        Validation errors are collected and raised together."""
+        errs: list[str] = []
+        for ref, p in self.raw_parts.items():
+            ls = self.libsym(p["lib"])
+            lib_units = ls.units()
+            if "units" not in p:
+                if len(lib_units) > 1:
+                    errs.append(f"{self.name}: {ref}: symbol {p['lib']} has {len(lib_units)} units "
+                                f"({', '.join(unit_letter(u) for u in lib_units)}); declare them with `units:` "
+                                "(per-unit pin nets, placed with `unit:`)")
+                self.parts[ref] = p
+                continue
+            if len(lib_units) < 2:
+                errs.append(f"{self.name}: {ref}: symbol {p['lib']} has a single unit; remove `units:` and use `nets:`")
+                self.parts[ref] = p
+                continue
+            self._expand_part(ref, p, ls, lib_units, errs)
+        if errs:
+            raise SystemExit("schematic build:\n  " + "\n  ".join(errs))
+
+    def _expand_part(self, ref, p, ls, lib_units, errs):
+        raw = p["units"]
+        if isinstance(raw, dict):
+            entries = [(k, v) for k, v in raw.items()]
+        elif isinstance(raw, list):
+            entries = [(e.get("unit") if isinstance(e, dict) else None, e) for e in raw]
+        else:
+            errs.append(f"{self.name}: {ref}: `units` must be a mapping (unit -> spec) or a list of {{unit: ..., nets: ...}}")
+            return
+        policy = str(p.get("missing_units", "error")).lower()
+        if policy not in ("error", "warn"):
+            errs.append(f"{self.name}: {ref}: missing_units must be 'error' or 'warn' (got {p.get('missing_units')!r})")
+        shared = {str(k): str(v) for k, v in (p.get("nets") or {}).items()}
+        common_keys = ("value", "fp", "ds", "desc", "mpn", "bom", "board", "dnp")
+        seen: dict[int, str] = {}
+        decl: dict[int, dict] = {}
+        for key, spec in entries:
+            if key is None:
+                errs.append(f"{self.name}: {ref}: a units list entry needs `unit:` (A, B, 3, power, ...)")
+                continue
+            spec = spec or {}
+            if not isinstance(spec, dict):
+                errs.append(f"{self.name}: {ref}: unit {key}: expected a mapping (nets: {{...}})")
+                continue
+            n = self._unit_number(ref, ls, key, errs)
+            if n is None:
+                continue
+            if n in seen:
+                errs.append(f"{self.name}: {ref}: unit {unit_letter(n)} declared twice ({seen[n]!r} and {str(key)!r})")
+                continue
+            seen[n] = str(key)
+            bad = sorted(set(spec) - set(common_keys) - {"nets", "unit"})
+            if bad:
+                errs.append(f"{self.name}: {ref} unit {unit_letter(n)}: unknown key(s) {', '.join(bad)} "
+                            f"(allowed: nets, {', '.join(common_keys)})")
+            decl[n] = spec
+        # pin -> net per declared unit
+        unit_nets: dict[int, dict[str, str]] = {}
+        for n, spec in decl.items():
+            owns = {pn.num for pn in ls.pins_of(n)}
+            nets: dict[str, str] = {}
+            for pin, net in (spec.get("nets") or {}).items():
+                pin = str(pin)
+                if pin not in owns:
+                    owner = [unit_letter(u) for u in lib_units if pin in {pn.num for pn in ls.pins_of(u)}]
+                    errs.append(f"{self.name}: {ref} unit {unit_letter(n)}: pin {pin} is not a pin of that unit "
+                                + (f"(it belongs to unit {', '.join(owner)})" if owner else f"({p['lib']} has no pin {pin})"))
+                    continue
+                nets[pin] = str(net)
+            unit_nets[n] = nets
+        for pin, net in shared.items():  # part-level nets apply to every declared unit that draws the pin
+            owners = [n for n in decl if pin in {pn.num for pn in ls.pins_of(n)}]
+            if not owners:
+                owner = [unit_letter(u) for u in lib_units if pin in {pn.num for pn in ls.pins_of(u)}]
+                errs.append(f"{self.name}: {ref}: pin {pin} is on " + (f"unit {', '.join(owner)}, which is not declared"
+                            if owner else f"no unit ({p['lib']} has no pin {pin})"))
+                continue
+            for n in owners:
+                if unit_nets[n].get(pin, net) != net:
+                    errs.append(f"{self.name}: {ref} unit {unit_letter(n)}: pin {pin} is {unit_nets[n][pin]} there but {net} in `nets`")
+                unit_nets[n].setdefault(pin, net)
+        merged: dict[str, tuple[str, str]] = {}  # a pin drawn on several units must name one net
+        for n, nets in unit_nets.items():
+            for pin, net in nets.items():
+                if pin in merged and merged[pin][0] != net:
+                    errs.append(f"{self.name}: {ref}: pin {pin} is {merged[pin][0]} on unit {merged[pin][1]} "
+                                f"but {net} on unit {unit_letter(n)}")
+                merged.setdefault(pin, (net, unit_letter(n)))
+        # the fields the schematic stores once per reference must agree across units
+        common: dict[str, object] = {k: p[k] for k in common_keys if k in p}
+        for n, spec in decl.items():
+            for k in common_keys:
+                if k in spec:
+                    if k in common and common[k] != spec[k]:
+                        errs.append(f"{self.name}: {ref} unit {unit_letter(n)}: {k} {spec[k]!r} differs from {common[k]!r} "
+                                    "(one component = one footprint/value; set it once on the part)")
+                    common.setdefault(k, spec[k])
+        missing = [u for u in lib_units if u not in decl]
+        if missing and policy in ("error", "warn"):
+            msg = (f"{self.name}: {ref}: unit(s) {', '.join(unit_letter(u) for u in missing)} of {p['lib']} not declared "
+                   "(KiCad ERC: unplaced units; set missing_units: warn to leave them out on purpose)")
+            (errs if policy == "error" else self.warnings).append(msg)
+        self.multi[ref] = {}
+        for n in sorted(decl):
+            ik = f"{ref}:{n}"
+            self.multi[ref][n] = ik
+            d = {k: v for k, v in p.items() if k not in ("units", "nets", "missing_units", *common_keys)}
+            d.update(common)
+            d.update({"nets": unit_nets[n], "_ref": ref, "_unit": n})
+            self.parts[ik] = d
+
+    def _unit_number(self, ref, ls, key, errs):
+        units = ls.units()
+        k = str(key).strip()
+        n = None
+        if k.lower() == "power":
+            pw = [u for u in units if (ps := [pn for pn in ls.pins if pn.unit == u])
+                  and all(pn.etype in ("power_in", "power_out") for pn in ps)]
+            if len(pw) != 1:
+                errs.append(f"{self.name}: {ref}: unit 'power': the symbol has {len(pw)} power-only units; name it by letter or number")
+                return None
+            n = pw[0]
+        elif k.isdigit():
+            n = int(k)
+        elif len(k) == 1 and k.isalpha():
+            n = ord(k.upper()) - 64
+        if n not in units:
+            errs.append(f"{self.name}: {ref}: unit {key!r} does not exist in the symbol "
+                        f"(units: {', '.join(f'{unit_letter(u)}={u}' for u in units)})")
+            return None
+        return n
+
+    def base(self, ik):
+        """Schematic reference of an instance key."""
+        return self.parts[ik].get("_ref", ik) if ik in self.parts else ik
+
+    def unit_of(self, ik):
+        """Unit number of an instance of a multi-unit part, None for an ordinary part."""
+        return self.parts[ik].get("_unit") if ik in self.parts else None
+
+    def disp(self, ik):
+        u = self.unit_of(ik)
+        return ik if u is None else f"{self.base(ik)} unit {unit_letter(u)}"
+
+    def pins_of(self, ik):
+        return self.libsym(self.parts[ik]["lib"]).pins_of(self.unit_of(ik))
 
     # ---- helpers
     def libsym(self, lib_id):
@@ -197,7 +376,7 @@ class Sheet:
         ls = self.libsym(p["lib"])
         g: dict = OrderedDict()
         bypt: dict = {}
-        for pin in ls.pins:
+        for pin in ls.pins_of(self.unit_of(ref)):
             pt = pin_point(x, y, rot, pin, mir)
             key = _pt(*pt)
             if key in bypt:
@@ -239,10 +418,35 @@ class Sheet:
         if mirror:
             self.mirror[ref] = mirror
 
+    def _instance_for(self, ref, num, spec_to):
+        """'U6' (+ pin) -> instance key. A multi-unit part is addressed by pin (U6.3), or by unit and pin
+        (U6:B.3, U6:2.3) when several units draw the same pin number."""
+        unit = None
+        if ":" in ref:
+            ref, unit = ref.split(":", 1)
+        if ref not in self.multi:
+            if unit is not None:
+                raise SystemExit(f"{self.name}: '{spec_to}': {ref} is not a multi-unit part")
+            return ref
+        units = self.multi[ref]
+        if unit is not None:
+            errs: list[str] = []
+            n = self._unit_number(ref, self.libsym(self.raw_parts[ref]["lib"]), unit, errs)
+            if n is None or n not in units:
+                raise SystemExit(errs[0] if errs else f"{self.name}: '{spec_to}': unit {unit} of {ref} is not declared")
+            return units[n]
+        hit = [ik for ik in units.values() if num in {pn.num for pn in self.pins_of(ik)}]
+        if len(hit) != 1:
+            raise SystemExit(f"{self.name}: '{spec_to}': " + (
+                f"pin {num} is drawn on several units of {ref}; write {ref}:<unit>.{num}" if hit
+                else f"{ref} has no pin {num} on a declared unit"))
+        return hit[0]
+
     def resolve_point(self, spec_to):
         ref, num = spec_to.split(".", 1)
+        ref = self._instance_for(ref, num, spec_to)
         if ref not in self.pos:
-            raise SystemExit(f"{self.name}: '{spec_to}': {ref} is not placed yet (order the place list)")
+            raise SystemExit(f"{self.name}: '{spec_to}': {self.disp(ref)} is not placed yet (order the place list)")
         g = self.groups(ref)
         if num not in g:
             raise SystemExit(f"{self.name}: '{spec_to}': no pin {num}")
@@ -283,10 +487,22 @@ class Sheet:
         if "tap" in it:
             return self.do_tap(it)
         ref = it["ref"]
+        if ref in self.multi:
+            if it.get("unit") is None:
+                raise SystemExit(f"{self.name}: place {ref}: a multi-unit part needs `unit:` "
+                                 f"(declared: {', '.join(unit_letter(u) for u in self.multi[ref])})")
+            n = self._unit_number(ref, self.libsym(self.raw_parts[ref]["lib"]), it["unit"], errs := [])
+            if n is None or n not in self.multi[ref]:
+                raise SystemExit(errs[0] if errs else f"{self.name}: place {ref}: unit {it['unit']} is not declared in `units:`")
+            ref = self.multi[ref][n]
+            if ref in self.pos:
+                raise SystemExit(f"{self.name}: place {self.disp(ref)}: placed twice")
+        elif it.get("unit") is not None and ref in self.raw_parts:
+            raise SystemExit(f"{self.name}: place {ref}: `unit:` is only for parts declared with `units:`")
         p = self.parts.get(ref)
         if p is None:
             raise SystemExit(f"{self.name}: place {ref}: not in parts")
-        ls = self.libsym(p["lib"])
+        self.placed.append((ref, it))
         if "to" not in it:
             x, y = it["at"]
             self.place_symbol(ref, x, y, it.get("rot", 0), it.get("mirror"))
@@ -301,20 +517,20 @@ class Sheet:
         dx, dy = it.get("at", [0, 0])
         T = (snap(P[0] + dx), snap(P[1] + dy))
         near = str(it["pin"]) if "pin" in it else next(
-            (pn.num for pn in ls.pins if self.net_of(ref, pn.num) == anet), None)
+            (pn.num for pn in self.pins_of(ref) if self.net_of(ref, pn.num) == anet), None)
         if near is None:
-            raise SystemExit(f"{self.name}: {ref} has no pin on {anet} (net of {it['to']})")
+            raise SystemExit(f"{self.name}: {self.disp(ref)} has no pin on {anet} (net of {it['to']})")
         if "orient" in it:
             want = {"v": ("top", "bottom"), "h": ("left", "right")}[it["orient"]]
             side = it.get("near") or (
                 (want[0] if dy > 0 or (dy == 0 and outP[1] > 0) else want[1]) if it["orient"] == "v" else
                 (want[0] if dx > 0 or (dx == 0 and outP[0] > 0) else want[1]))
             vec = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}[side]
-            pin = next(pn for pn in ls.pins if pn.num == near)
+            pin = next(pn for pn in self.pins_of(ref) if pn.num == near)
             rot = next(r for r in (0, 90, 180, 270) if pin_out(r, pin) == vec)
         else:
             rot = int(it.get("rot", 0))
-            pin = next(pn for pn in ls.pins if pn.num == near)
+            pin = next(pn for pn in self.pins_of(ref) if pn.num == near)
         mir = it.get("mirror")
         ox, oy = xform(rot, pin.x, pin.y, mir)
         self.place_symbol(ref, T[0] - ox, T[1] - oy, rot, mir)
@@ -344,7 +560,7 @@ class Sheet:
             if aligned and k and k[0] in self.parts:  # short pins (LED, diode): keep the symbol off the body
                 ols = self.libsym(self.parts[k[0]]["lib"])
                 ox_, oy_, orot = self.pos[k[0]]
-                bb = body_box(ols, ox_, oy_, orot, self.mirror.get(k[0]))
+                bb = body_box(ols, ox_, oy_, orot, self.mirror.get(k[0]), unit=self.unit_of(k[0]))
                 if bb:  # does the part's own body reach past the pin end (LED arrows, diode bars)?
                     reach = (bb[3] - at[1]) if out == (0, 1) else (at[1] - bb[1])
                     aligned = reach < -1.27
@@ -381,11 +597,13 @@ class Sheet:
             self.out.append(f'\t(label "{net}" (at {q(end[0])} {q(end[1])} {ang}) (effects (font (size 1.27 1.27)) '
                             f'(justify {just})) (uuid "{U(self.name, "l", net, end)}"))')
 
-    def _inst(self, ref, lib_id, value, x, y, rot, fields, in_bom=True, on_board=True, dnp=False, pins=(), mirror=None):
+    def _inst(self, ref, lib_id, value, x, y, rot, fields, in_bom=True, on_board=True, dnp=False, pins=(), mirror=None,
+              unit=1, key=None):
+        key = key or ref  # uuid seed: the instance key (REF:n for a unit of a multi-unit part)
         m = f" (mirror {mirror})" if mirror else ""
-        o = [f'\t(symbol (lib_id "{lib_id}") (at {q(x)} {q(y)} {rot}){m} (unit 1) (exclude_from_sim no) '
+        o = [f'\t(symbol (lib_id "{lib_id}") (at {q(x)} {q(y)} {rot}){m} (unit {unit}) (exclude_from_sim no) '
              f'(in_bom {"yes" if in_bom else "no"}) (on_board {"yes" if on_board else "no"}) (dnp {"yes" if dnp else "no"}) '
-             f'(uuid "{U(self.name, "s", ref)}")']
+             f'(uuid "{U(self.name, "s", key)}")']
         for fld in fields:
             n, v, fx, fy, hid, just = fld[:6]
             ang = fld[6] if len(fld) > 6 else 0
@@ -394,21 +612,23 @@ class Sheet:
             o.append(f'\t\t(property "{n}" "{v}" (at {q(snap(fx, 0.635))} {q(snap(fy, 0.635))} {ang}) '
                      f'(effects (font (size 1.27 1.27)){j}{h}))')
         for num in sorted(set(pins), key=str):
-            o.append(f'\t\t(pin "{num}" (uuid "{U(self.name, "p", ref, num)}"))')
-        o.append(f'\t\t(instances (project "{self.project}" (path "{self.path}" (reference "{ref}") (unit 1))))\n\t)')
+            o.append(f'\t\t(pin "{num}" (uuid "{U(self.name, "p", key, num)}"))')
+        o.append(f'\t\t(instances (project "{self.project}" (path "{self.path}" (reference "{ref}") (unit {unit}))))\n\t)')
         return "\n".join(o)
 
-    def emit_part(self, ref, it):
-        p = self.parts[ref]
-        x, y, rot = self.pos[ref]
+    def emit_part(self, key, it):
+        p = self.parts[key]
+        ref, unit = self.base(key), self.unit_of(key)
+        x, y, rot = self.pos[key]
         ls = self.libsym(p["lib"])
-        mir = self.mirror.get(ref)
-        full = body_box(ls, x, y, rot, mir, with_pins=True) or (x, y, x, y)
-        body = body_box(ls, x, y, rot, mir) or full
-        two = len({pn.num for pn in ls.pins}) <= 2 and not ls.power
+        upins = ls.pins_of(unit)
+        mir = self.mirror.get(key)
+        full = body_box(ls, x, y, rot, mir, with_pins=True, unit=unit) or (x, y, x, y)
+        body = body_box(ls, x, y, rot, mir, unit=unit) or full
+        two = len({pn.num for pn in upins}) <= 2 and not ls.power
         side = it.get("text")  # right | left | above | below (default from shape)
         if side is None:
-            pp = [pin_point(x, y, rot, pn, mir) for pn in ls.pins]
+            pp = [pin_point(x, y, rot, pn, mir) for pn in upins]
             vertical = two and len(pp) == 2 and abs(pp[0][0] - pp[1][0]) < 1e-6
             side = "right" if vertical else "above" if two else "ic"
         cy, cx = (body[1] + body[3]) / 2, (body[0] + body[2]) / 2
@@ -460,7 +680,8 @@ class Sheet:
             fields.append(("MPN", p["mpn"], x, y, True, ""))
         self.out.append(self._inst(ref, p["lib"], p.get("value", ""), x, y, rot, fields,
                                    in_bom=p.get("bom", True), on_board=p.get("board", True), dnp=p.get("dnp", False),
-                                   pins=[pn.num for pn in ls.pins], mirror=self.mirror.get(ref)))
+                                   pins=[pn.num for pn in upins], mirror=self.mirror.get(key),
+                                   unit=unit or 1, key=key))
 
     def occupied(self, pt):
         """Directions in which a wire leaves pt."""
@@ -546,7 +767,7 @@ class Sheet:
                 seen.add(stack[0])
                 nets = {self.net_of(ref, n) for n in stack}
                 if len(nets) != 1 or None in nets:
-                    self.errors.append(f"{self.name}: {ref} pins {stack}: nets {nets} (every pin needs one net; NC for no-connect)")
+                    self.errors.append(f"{self.name}: {self.disp(ref)} pins {stack}: nets {nets} (every pin needs one net; NC for no-connect)")
                     continue
                 net = nets.pop()
                 if net == "NC":
@@ -564,7 +785,7 @@ class Sheet:
                 continue
             d = self.free_dir(pt, out, net)
             if d is None:
-                self.errors.append(f"{self.name}: {ref}.{num} ({net}): no free direction for a symbol/label; add a 'symbols' entry")
+                self.errors.append(f"{self.name}: {self.base(ref)}.{num} ({net}): no free direction for a symbol/label; add a 'symbols' entry")
                 continue
             if net in self.power:
                 self.power_symbol(net, pt, d, (ref, num))
@@ -634,7 +855,7 @@ class Sheet:
             self.do_place(it)
         missing = sorted(set(self.parts) - set(self.pos))
         if missing:
-            raise SystemExit(f"{self.name}: parts not placed: {', '.join(missing)}")
+            raise SystemExit(f"{self.name}: parts not placed: {', '.join(self.disp(m) for m in missing)}")
         for a, b in [tuple(c[:2]) for c in self.spec.get("connect") or []]:
             P, oP, ra, na = self.resolve_point(a)
             Q, _oQ, rb, nb = self.resolve_point(b)
@@ -642,9 +863,8 @@ class Sheet:
                 raise SystemExit(f"{self.name}: connect {a}-{b}: different nets")
             self.route(P, oP, Q)
             self.done |= {(ra, na), (rb, nb)}
-        for it in self.spec.get("place") or []:
-            if "ref" in it:
-                self.emit_part(it["ref"], it)
+        for key, it in self.placed:
+            self.emit_part(key, it)
         for fl in self.spec.get("flags") or []:
             P, oP, r, n = self.resolve_point(fl["to"])
             if "from" in fl:
@@ -678,7 +898,9 @@ class Sheet:
         return "\n".join(head + self.out + ['\t(sheet_instances (path "/" (page "1")))\n\t(embedded_fonts no)\n)']) + "\n"
 
 
-def build(project: Project, layout_dir: Path | None = None) -> list[Path]:
+def build(project: Project, layout_dir: Path | None = None, warnings: list[str] | None = None) -> list[Path]:
+    """Write every sheet and the root. `warnings` (if given) collects non-fatal findings, e.g. units of a
+    multi-unit part deliberately left out (`missing_units: warn`)."""
     tag = kicadlibs.pinned(project)
     if not tag:
         raise SystemExit("ohmai schematic build: pin kicad.libraries in ohmai.yaml (ohmai kicad-libs)")
@@ -696,7 +918,7 @@ def build(project: Project, layout_dir: Path | None = None) -> list[Path]:
     net_sheets = defaultdict(set)
     for n, s in specs.items():
         for p in (s.get("parts") or {}).values():
-            for net in (p.get("nets") or {}).values():
+            for net in intent_nets(p).values():
                 if net != "NC":
                     net_sheets[str(net)].add(n)
     ports = {n: sorted(x for x, ss in net_sheets.items() if n in ss and len(ss) > 1 and x not in powers) for n in names}
@@ -709,6 +931,8 @@ def build(project: Project, layout_dir: Path | None = None) -> list[Path]:
         sh = Sheet(n, s, lib, set(ports[n]), f"/{root_uuid}/{suid}", proj, pwr)
         text = sh.build(U(proj, "file", n), f"{proj}: {s.get('title', n)}", s.get("paper", "A3"), i + 2)
         errors += sh.errors
+        if warnings is not None:
+            warnings += sh.warnings
         f = hw / f"{n}.kicad_sch"
         f.write_text(text, encoding="utf-8")
         written.append(f)

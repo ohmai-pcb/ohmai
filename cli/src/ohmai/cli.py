@@ -363,8 +363,11 @@ def cmd_schematic(a) -> int:
 
     p = _project()
     kicadlibs.activate(p)
-    for f in build(p, Path(a.layout) if a.layout else None):
+    warns: list[str] = []
+    for f in build(p, Path(a.layout) if a.layout else None, warns):
         print(f"wrote {f.relative_to(p.root)}")
+    for w in warns:
+        print(f"WARN {w}", file=sys.stderr)
     return 0
 
 

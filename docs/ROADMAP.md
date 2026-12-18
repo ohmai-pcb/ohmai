@@ -46,7 +46,8 @@ Everything below ships in 0.1.0.
 - Dogfood a real board through rev-A; fix every friction point in the phase guides and the CLI.
 - A reference board frozen at rev-A and added as a golden project (with layout: drc + gerbers), so
   Freerouting/KiKit upgrades get suite coverage.
-- Multi-unit symbols (op-amps, gates, MCU banks) in `schematic build`, pin-map and gen-netlist.
+- Multi-unit symbols (op-amps, gates, MCU banks): `schematic build`, readability, wire-ends and gen-netlist done
+  (`units:` in the layout yaml); pin-map per unit still open.
 - Dense QFN escape/fanout improvements.
 - Net voltage annotations (from the power tree) → abs-max and capacitor/resistor rating checks per pin.
 - Creepage/clearance: generate `.kicad_dru` rules from the `docs/safety.md` table and verify them
