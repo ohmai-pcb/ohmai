@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from ohmai import kicad
-from ohmai.checks import FAIL, PASS, SKIP, TODO, WARN, Result, register
+from ohmai.checks import FAIL, PASS, SKIP, WARN, Result, register
 from ohmai.project import Project
 
 
@@ -48,10 +48,24 @@ def drc(project: Project, opts: dict) -> Result:
     return Result("drc", FAIL if failing else PASS, summary, details)
 
 
-@register("creepage", "Creepage/clearance between net classes (TODO: script; KiCad 9 has DRC creepage rules)")
+@register("creepage", "Creepage/clearance: PASS when the board's custom DRC rules (.kicad_dru) carry clearance / "
+                      "creepage constraints (checked by the drc check), otherwise SKIPPED (never a failure by itself)")
 def creepage(project: Project, opts: dict) -> Result:
-    # TODO(v0.3): read safety.md clearances table -> generate .kicad_dru creepage rules, then rely on DRC.
-    return Result("creepage", TODO, "not implemented; encode clearances as custom DRC rules (.kicad_dru)")
+    """KiCad has no separate creepage DRC in the CLI; projects encode the safety.md creepage/clearance table as
+    custom clearance rules, and kicad-cli DRC enforces them. This check reports whether such rules exist."""
+    name = "creepage"
+    dru = sorted(project.pcb.parent.glob("*.kicad_dru")) if project.pcb.parent.is_dir() else []
+    rules = []
+    for f in dru:
+        text = f.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r'\(rule\s+"([^"]+)"(.*?)(?=\(rule\s|\Z)', text, re.S):
+            if re.search(r"\(constraint\s+(clearance|creepage|edge_clearance|hole_clearance)\b", m.group(2)):
+                rules.append(m.group(1))
+    if rules:
+        return Result(name, PASS, f"{len(rules)} clearance/creepage rule(s) in {', '.join(f.name for f in dru)}; "
+                      "enforced by the drc check (kicad-cli DRC)", [f"rule: {r}" for r in rules])
+    return Result(name, SKIP, "skipped: no clearance/creepage constraints in a custom DRC rule file (.kicad_dru); "
+                  "encode the docs/safety.md creepage/clearance table as .kicad_dru clearance rules to have DRC check it")
 
 
 # ---------- footprints: every part has a resolvable footprint whose pads match the symbol pins ----------

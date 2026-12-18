@@ -33,7 +33,7 @@ def _post_review_ok(project, phase, r, rp, who, cur, nit_files, res_rows, errs, 
             continue
         fid = row.get("id", "").strip()
         ref = (row.get("ref") or "").strip("` ")
-        if fid in nit_files and rv._HEX.match(ref) and rv.commit_exists(project, ref) is not False:
+        if fid in nit_files and rv.check_ref(project, ref)[0] is None:
             allowed |= nit_files[fid]
     meta = {k for k in changed - allowed if k in base and rv.metadata_only_change(project, k, base[k])}
     rest = sorted(changed - allowed - meta)
@@ -109,6 +109,11 @@ def check_review(project: Project, phase_name: str | None) -> Result:
             errs += [f"{rp}: {e}" for e in r.errors]
             continue
         ok = True
+        head_ref = str(r.header.get("head") or "").strip()
+        if head_ref:   # optional: the repository state the reviewer looked at (same reference formats as Ref)
+            herr, _hk = rv.check_ref(project, head_ref)
+            if herr:
+                warns.append(f"{rp}: head: {herr}")
         for a in auths:
             if rv.same_identity(r.header, a):
                 errs.append(f"{rp}: reviewer identity matches author '{a.get('name')}' (not independent)")
@@ -184,41 +189,93 @@ def check_review(project: Project, phase_name: str | None) -> Result:
         rid = row.get("id", "").strip()
         by_id.setdefault(rid, []).append(row)
     open_issues = 0
+    unresolved: list[str] = []       # findings the author still has to fix (fix-first)
+    oqs = rv.owner_questions(project)
     for who, fid, verdict, _row in findings:
         cands = [r for r in by_id.get(fid, []) if not r.get("reviewer") or r["reviewer"].strip().lower() == who.lower()]
         res = cands[-1] if cands else None
-        kind = (res or {}).get("resolution", "").strip().lower()
+        kind = (res or {}).get("resolution", "").strip().lower().strip("`")
         label = f"{who}/{fid}"
-        if verdict == "question" and kind in ("answered", "fixed", "accepted"):
-            continue
+        cat, cat_err = rv.owner_category(res or {})
+        reason = (res or {}).get("reason") or ""
         if verdict == "question":
-            warns.append(f"{label}: question pending owner decision" if kind == "pending"
-                         else f"{label}: question has no answer in resolutions.md")
+            if kind in ("answered", "fixed", "accepted"):
+                if kind == "accepted":
+                    aerr = rv.acceptance_evidence(project, res)
+                    if aerr:
+                        warns.append(f"{label}: question marked {aerr}")
+                continue
+            if kind in rv.OWNER_HANDOFF:
+                if cat_err or not cat:
+                    warns.append(f"{label}: question pending owner decision"
+                                 + (f" with {cat_err}" if cat_err else " without an owner-decision category")
+                                 + f"; if the author can settle it, answer it instead (categories: {rv.OWNER_CATEGORY_LIST})")
+                else:
+                    warns.append(f"{label}: question pending owner decision (category: {cat})")
+            else:
+                warns.append(f"{label}: question has no answer in resolutions.md")
             continue
-        if kind == "pending":
-            errs.append(f"{label}: issue pending owner decision (blocks the gate until fixed or accepted)")
+        if kind in rv.OWNER_HANDOFF:
             open_issues += 1
+            if cat_err or not cat:
+                errs.append(f"{label}: issue handed to the owner ('{kind}') "
+                            + (f"with {cat_err}" if cat_err else "without an owner-decision category")
+                            + "; fix it first. Only a real owner decision may wait on the owner, written as "
+                            f"'pending' with `category: <one of {rv.OWNER_CATEGORY_LIST}>` in Reason")
+                unresolved.append(label)
+            else:
+                errs.append(f"{label}: issue pending owner decision (category: {cat}; blocks the gate until "
+                            "fixed, or accepted with the owner's acceptance recorded)")
+            if rv.offers_choice(reason):
+                errs.append(f"{label}: the resolution asks the owner to choose between fixing and accepting; "
+                            "a failed review finding is fixed by the author, never offered as a choice")
             continue
         if kind == rv.POST_REVIEW and not re.search(r"\bnit\b", _row.get("finding", ""), re.I):
             errs.append(f"{label}: '{rv.POST_REVIEW}' is only for the reviewer's own [nit] issues; use 'fixed' "
                         "and get a re-verification")
             open_issues += 1
+            unresolved.append(label)
             continue
         if kind in ("fixed", rv.POST_REVIEW):
             ref = (res.get("ref") or "").strip("` ")
-            if not rv._HEX.match(ref):
-                errs.append(f"{label}: 'fixed' needs a commit hash in Ref")
+            err, _kind = rv.check_ref(project, ref)
+            if err:
+                errs.append(f"{label}: '{kind}' needs a valid Ref: {err}")
                 open_issues += 1
-            elif rv.commit_exists(project, ref) is False:
-                errs.append(f"{label}: commit {ref} not found")
-                open_issues += 1
+                unresolved.append(label)
         elif kind == "accepted":
             if (res.get("by") or "").strip().lower() != "owner" or not (res.get("reason") or "").strip():
                 errs.append(f"{label}: 'accepted' needs By = owner and a Reason")
                 open_issues += 1
+                unresolved.append(label)
+                continue
+            aerr = rv.acceptance_evidence(project, res)
+            if aerr:
+                errs.append(f"{label}: {aerr}; an acceptance the owner did not give is not a resolution, fix the "
+                            "finding")
+                open_issues += 1
+                unresolved.append(label)
+            if cat_err:
+                warns.append(f"{label}: {cat_err}")
         else:
-            errs.append(f"{label}: issue has no resolution (fixed + commit, or accepted by owner with reason)")
+            errs.append(f"{label}: issue has no resolution (fixed + Ref, or accepted by owner with reason and "
+                        "evidence of the owner's acceptance): fix it first")
             open_issues += 1
+            unresolved.append(label)
+    # fix-first: open questions to the owner that offer a failed finding as a fix-or-accept choice
+    ids = sorted({fid for _w, fid, v, _r in findings if v == "issue" and fid})
+    for ln in oqs:
+        if not rv.offers_choice(ln):
+            continue
+        hit = [f for f in ids if re.search(rf"(?<![\w-]){re.escape(f)}(?!\w)", ln)]
+        if hit:
+            errs.append(f"STATUS.md open question offers review finding(s) {', '.join(hit)} to the owner as a "
+                        f"fix-or-accept choice: fix failed review findings first; ask the owner only for a real "
+                        f"owner decision (categories: {rv.OWNER_CATEGORY_LIST})")
+    if unresolved:
+        errs.insert(0, f"fix first: {len(unresolved)} review finding(s) still need a fix by the author "
+                       f"({', '.join(unresolved[:9])}{' ...' if len(unresolved) > 9 else ''}); do not ask the owner "
+                       "which findings to fix and which to accept")
     summary = (f"{phase}: {valid}/{gate.required} review(s), {len(findings)} finding(s), "
                f"{open_issues} unresolved issue(s)")
     if errs:

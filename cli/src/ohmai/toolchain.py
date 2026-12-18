@@ -415,6 +415,18 @@ def make_lock(project: Project, opts: dict | None = None) -> tuple[dict, list[st
 
 
 # ---------------------------------------------------------------- verification
+def _newer_ohmai(version: str, rng: str) -> bool:
+    """True when rng is a series range ==X.Y.x and version is a later ohmai release (locks written by older ohmai
+    record the series they were created with)."""
+    from ohmai.versions import vtuple
+
+    m = re.fullmatch(r"\s*==\s*(\d+)\.(\d+)\.(?:x|\*)\s*", rng)
+    if not m:
+        return False
+    have = vtuple(version)[:2]
+    return len(have) == 2 and have > (int(m.group(1)), int(m.group(2)))
+
+
 def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
     """(status, message) for one lock entry vs what is installed. status: PASS/FAIL/WARN."""
     t = tool(name)
@@ -428,8 +440,12 @@ def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
         ok, err = version_in_range(found["version"], str(rng))
         if err:
             return "FAIL", f"{name}: lock range {rng!r}: {err}"
-        return ("PASS", f"{name} {found['version']} in {rng}") if ok else \
-            ("WARN", f"{name} {found['version']} outside the helper range {rng!r}")
+        if ok:
+            return "PASS", f"{name} {found['version']} in {rng}"
+        if name == "ohmai" and _newer_ohmai(found["version"], str(rng)):
+            return "PASS", (f"{name} {found['version']} is newer than the helper range {rng!r} written by an older "
+                            f"ohmai; accepted (refresh the range with ohmai lock if you want it recorded)")
+        return "WARN", f"{name} {found['version']} outside the helper range {rng!r}"
     v = want.get("version")
     hint = f" ({t.install_hint})" if t and t.install_hint else ""
     if v is None:
@@ -437,6 +453,12 @@ def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
     if found is None:
         return "FAIL", f"{name}: locked {v}, not installed{hint}"
     if str(found["version"]) != str(v):
+        if name == "jlcparts":
+            # the database version is the download date of cache.sqlite3; a newer download is not a design change
+            return "WARN", (f"{name}: installed database {found['version']} differs from the locked {v}; parts search "
+                            f"results may differ from the locked database. Use the locked database "
+                            f"(OHMAI_JLCPARTS_DB=<that cache.sqlite3>), or move the pin deliberately with "
+                            f"ohmai upgrade jlcparts {found['version']} (runs the known-bad and golden suites)")
         return "FAIL", (f"{name}: installed {found['version']} != locked {v} (tier 1, exact){hint}; "
                         f"to move the pin: ohmai upgrade {name} {found['version']}")
     if want.get("java") and str(found.get("java")) != str(want["java"]):

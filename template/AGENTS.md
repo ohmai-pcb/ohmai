@@ -53,6 +53,7 @@ phase guide. Skill installation alone does not enable ERC/DRC.
   agent/instructions > human). Every commit carries an `OhmAI-Author:` trailer
   (`ohmai commit -m ...`; the commit-msg hook rejects commits without it, `ohmai check commits` FAILs). Never
   rewrite history to add one; STATUS.md `authors:` only covers commits before `commits.trailer_required_since`.
+  **Fix first.** When an independent review fails or has open findings, fix every finding before anything else; a failed review's findings are issues to fix, not a choice for the owner. Never ask the owner which findings to fix and which to accept. Ask the owner only about a finding that genuinely needs an owner decision: a real design trade-off, a waiver of a hard requirement, an item only the owner can check (mechanical clearance, visual sign-off), or an existing owner-decision category (active ICs, connectors, switches, crystals, board outline). Record it as `pending` with its category (`category: <name>` in Reason), and record `accepted` only with evidence of the owner's acceptance (a `D-NNN` in `docs/decisions.md` or a repo-relative file where the owner approved). `ohmai check review:<phase>` enforces this (docs/REVIEWS.md, "Fix first").
 - **Stop at gates.** At the end of a phase, open the PR and wait. Never start the next phase before the owner
   merges.
 - **Usage limits.** If you may run out of budget or context, commit work in progress early and often
@@ -70,12 +71,18 @@ phase guide. Skill installation alone does not enable ERC/DRC.
   are never committed. They live in CI artifacts and releases.
 - Never push tags or force-push without the owner's say-so.
 
-## Anonymity & clean-repo hygiene (`anonymous: true` in `ohmai.yaml`)
+## Anonymity & clean-repo hygiene (`anonymous: true` in `ohmai.yaml`, default `false`)
 - **Role labels only**: Refer to the human project owner as `owner` (never personal names, handles, emails, or street addresses) and reviewers by role (`reviewer-a`, `reviewer-b`; review files `reviews/<phase>/reviewer-a.md` and `reviews/<phase>/owner.md`).
 - **Neutral trailers & git identity**: Use a GitHub `noreply` or generic bot email in git commits (never `@localhost`), and set `instructions=ohmai-skill <version>` in `OhmAI-Author:` trailers rather than internal runtime prompt names.
 - **Repo-relative paths**: Never write machine-local absolute paths (`/Users/...`, `/home/...`, `/workspace/...`, `/tmp/...`) or local worktree/venv names in tracked files or commit messages.
 - **Date-only & neutral prose**: Use `YYYY-MM-DD` dates without `HH:MM` timestamps, and paraphrase owner decisions in neutral specification prose instead of quoting chat messages verbatim.
 - **No cross-project leakage**: Never reference unrelated projects or files outside this repository.
+- **Review references without history**: A public repo may be released as a fresh single commit, so commit hashes
+  can stop resolving. With `anonymous: true` the review gate accepts, in the `resolutions.md` Ref column (for
+  `fixed` / `fixed-post-review`) and in an optional reviewer-file `head:` field, either a commit hash,
+  `YYYY-MM-DD <repo-relative evidence file>` (the file must exist, e.g. `2026-12-04 reviews/evidence/x.md`), or a
+  decision id `D-NNN` (must have a row in `docs/decisions.md`). Prefer an evidence file or `D-NNN` over a hash in
+  anonymous projects. Without `anonymous: true`, Ref must be a real commit hash that resolves.
 
 ## Tools
 - `ohmai status` shows the phase and open questions. `ohmai check current` runs the current phase's checks.

@@ -2,9 +2,13 @@
 # Copyright 2026 The OhmAI contributors
 """Project-level 3D STEP model fetcher, missing-model detector, and dummy STEP generator.
 
-Fetches only the official KiCad `.step` models referenced by a project's PCB into
-`<project>/out/3dmodels/` (gitignored via `out/`) so shared storage (`$OHMAI_KICAD_LIBS`)
-does not bloat with the multi-GB `kicad-packages3D` repository. Footprints whose `.step`
+Fetches only the official KiCad `.step` models referenced by a project's PCB and project-library footprints
+into the tracked project library `<KiCad project dir>/lib/OhmAI_Project.3dshapes/` (this is the tool's standard
+location, no project setting needed) and points the board and project-library footprints at them through
+`${KIPRJMOD}/lib/OhmAI_Project.3dshapes/<file>.step`, so a fresh checkout has every 3D body without the
+gitignored `out/3dmodels/` or an installed KiCad 3D library. Only the referenced models are stored, so shared
+storage (`$OHMAI_KICAD_LIBS`) does not bloat with the multi-GB `kicad-packages3D` repository. The folder gets a
+`README.md` with the CC-BY-SA-4.0 and KiCad libraries exception attribution of the official models. Footprints whose `.step`
 model is missing (either no `(model ...)` entry on a BOM component footprint or HTTP 404
 upstream in `kicad-packages3D`) are flagged and optionally populated with a parametric
 ISO-10303-21 STEP AP214 bounding-box solid derived from the footprint's `F.Fab` / `F.CrtYd`
@@ -31,9 +35,131 @@ PACKAGES3D_RAW_URL = (
 )
 DUMMY_STEP_MARKER = "OHMAI_DUMMY_STEP_BLOCK"
 
+# Official model variables: a model path under one of these is looked up in kicad-packages3D at the pinned tag.
+_OFFICIAL_VAR = re.compile(r"^\$[{(](?:KICAD\d*_3DMODEL_DIR|KISYS3DMOD)[})]/")
+_ANY_VAR = re.compile(r"\$[{(]([A-Za-z_][A-Za-z0-9_]*)[})]")
+
+# Official model file names that the footprint library references but the pinned kicad-packages3D set does not
+# contain, with the name that does exist there (verified against tag 9.0.9.1). `approximate` marks a model of the
+# same package family whose exposed-pad or pitch differs a little from the footprint (body size matches), so the
+# substitution is reported. Extend per project with `kicad.model_synonyms: {<missing rel path>: <existing rel path>}`
+# in ohmai.yaml. Entries are model paths relative to the 3D model dir.
+MODEL_SYNONYMS: dict[str, dict[str, Any]] = {
+    "Package_SO.3dshapes/VSSOP-10_3x3mm_P0.5mm.step": {
+        "to": "Package_SO.3dshapes/MSOP-10_3x3mm_P0.5mm.step", "approximate": False,
+        "note": "VSSOP-10 3x3 P0.5 is the JEDEC MO-187 package KiCad names MSOP-10"},
+    "Package_DFN_QFN.3dshapes/VQFN-32-1EP_4x4mm_P0.4mm_EP2.8x2.8mm.step": {
+        "to": "Package_DFN_QFN.3dshapes/QFN-32-1EP_4x4mm_P0.4mm_EP2.9x2.9mm.step", "approximate": True,
+        "note": "same 4x4 mm body and 0.4 mm pitch; exposed pad 2.9 instead of 2.8 mm (hidden under the body)"},
+}
+# Official names with no equivalent in the pinned set (checked against 9.0.9.1): never substituted automatically,
+# reported with this reason when the model is missing.
+NO_OFFICIAL_MODEL: dict[str, str] = {
+    "Package_DFN_QFN.3dshapes/WQFN-14-1EP_2.5x2.5mm_P0.5mm_EP1.45x1.45mm.step":
+        "no 14-pin 2.5x2.5 mm WQFN model in the official set",
+    "Package_DFN_QFN.3dshapes/QFN-28_4x4mm_P0.5mm.step":
+        "no 4x4 mm P0.5 QFN-28 in the official set (QFN-28 4x4 exists only at 0.4 mm pitch, a different pad layout)",
+    "Connector_USB.3dshapes/USB_C_Receptacle_HRO_TYPE-C-31-M-12.step":
+        "the HRO TYPE-C-31-M-12 receptacle has no official 3D model",
+}
+
+
+def classify_model_path(raw: str) -> tuple[str, str]:
+    """('official', <path relative to the 3D model dir>) or ('project', <raw path>).
+
+    Official: under ${KICADn_3DMODEL_DIR} / ${KISYS3DMOD}, or a bare `<Lib>.3dshapes/<name>` relative path.
+    Everything else (${KIPRJMOD}/..., any other variable, absolute and other relative paths) is project-local:
+    it is never downloaded from upstream and never replaced by a generated body."""
+    m = _OFFICIAL_VAR.match(raw)
+    if m:
+        return "official", raw[m.end():]
+    if not _ANY_VAR.search(raw) and not raw.startswith(("/", "~", ".")) and not re.match(r"^[A-Za-z]:[\\/]", raw):
+        if raw.split("/", 1)[0].endswith(".3dshapes"):
+            return "official", raw
+    return "project", raw
+
+
+def resolve_model_path(project: Project, raw: str) -> Path | None:
+    """Resolve a model path to a file: `${KIPRJMOD}` is the KiCad project dir (hardware/), other variables come from the
+    environment (KiCad's 3D model dir variables: the environment's dir when it holds the file, else the tracked
+    project library, else the legacy out/3dmodels cache). None if a variable
+    is undefined."""
+    unresolved = False
+    official_var = [False]
+
+    def sub(m: re.Match) -> str:
+        nonlocal unresolved
+        name = m.group(1)
+        if name == "KIPRJMOD":
+            return str(project.pcb.parent)     # the directory of the .kicad_pro (hardware/)
+        if re.fullmatch(r"KICAD\d*_3DMODEL_DIR|KISYS3DMOD", name):
+            official_var[0] = True
+            return os.environ.get(name) or ""
+        val = os.environ.get(name)
+        if val is None:
+            unresolved = True
+            return m.group(0)
+        return val
+
+    out = _ANY_VAR.sub(sub, raw)
+    if unresolved:
+        return None
+    if official_var[0]:
+        # `${KICADn_3DMODEL_DIR}/<Lib>.3dshapes/<file>`: the environment's 3D dir when it holds the file, else the
+        # tracked project library (flat), else the legacy out/3dmodels cache.
+        cands = []
+        m = _OFFICIAL_VAR.match(raw)
+        rel = raw[m.end():] if m else raw
+        env = os.environ.get(_ANY_VAR.search(raw).group(1)) if _ANY_VAR.search(raw) else None
+        if env:
+            cands.append(Path(env) / rel)
+        lib = project_models_dir(project)
+        cands += [lib / rel, lib / rel.rsplit("/", 1)[-1], legacy_models_dir(project) / rel]
+        for c in cands:
+            if c.is_file():
+                return c
+        return cands[1]
+    pth = Path(os.path.expanduser(out))
+    return pth if pth.is_absolute() else project.pcb.parent / pth
+
+
+def _synonym_for(project: Project, rel: str) -> dict[str, Any] | None:
+    cfg = project.config.get("kicad", {}) if isinstance(project.config, dict) else {}
+    extra = cfg.get("model_synonyms") if isinstance(cfg, dict) else None
+    if isinstance(extra, dict) and isinstance(extra.get(rel), str):
+        return {"to": extra[rel], "approximate": True, "note": "project kicad.model_synonyms"}
+    return MODEL_SYNONYMS.get(rel)
+
+
+PROJECT_LIB = "OhmAI_Project"
+PROJECT_SHAPES = f"{PROJECT_LIB}.3dshapes"
+ATTRIBUTION_FILE = "README.md"
+_ATTRIBUTION_MARK = "<!-- ohmai: 3D model attribution -->"
+_ATTRIBUTION_END = "<!-- ohmai: end of 3D model attribution -->"
+
 
 def project_models_dir(project: Project) -> Path:
+    """Tracked project 3D library: `<KiCad project dir>/lib/OhmAI_Project.3dshapes/` (the tool default)."""
+    return project.pcb.parent / "lib" / PROJECT_SHAPES
+
+
+def legacy_models_dir(project: Project) -> Path:
+    """Old per-project cache `out/3dmodels/` (gitignored); official files there are moved into the library."""
     return project.out / "3dmodels"
+
+
+def library_ref(name: str) -> str:
+    return f"${{KIPRJMOD}}/lib/{PROJECT_SHAPES}/{name}"
+
+
+def library_name(rel: str, taken: dict[str, str] | None = None) -> str:
+    """Flat file name in the project library for an official `<Lib>.3dshapes/<file>` path: the basename, or
+    `<Lib>__<file>` when another library already stores a different model under the same basename."""
+    base = rel.rsplit("/", 1)[-1]
+    if taken is not None and base in taken and taken[base] != rel:
+        lib = rel.split("/", 1)[0]
+        return f"{lib}__{base}"
+    return base
 
 
 def is_non_component_footprint(fp_id: str, ref: str) -> bool:
@@ -417,21 +543,309 @@ def _fetch_official_step(tag: str, rel_path: str, dest: Path) -> bool:
         return False
 
 
+def footprint_model_paths(fp_node: list) -> list[str]:
+    """Raw `(model "<path>")` strings of a footprint node, in file order."""
+    return [str(m[1]) for m in find(fp_node, "model") if len(m) > 1]
+
+
+_STEP_BOX_MODEL = (
+    '  (model "{path}"\n    (offset (xyz 0 0 0))\n    (scale (xyz 1 1 1))\n    (rotate (xyz 0 0 0))\n  )\n'
+)
+
+
+def ensure_footprint_model(project: Project, mod_file: Path, lib: str, mpn: str = "") -> dict[str, Any] | None:
+    """Make sure an imported/generated `.kicad_mod` ships a 3D model. Footprints that already point at an existing
+    project-local file or at a stock KiCad model are left alone. Otherwise a parametric box (pad/fab/courtyard
+    extents x a package height) is written to `<lib dir>/<lib>.3dshapes/` and, when the footprint has no `(model)`
+    entry, referenced as `${KIPRJMOD}/lib/<lib>.3dshapes/<name>.step`. Returns what was done, or None."""
+    text = mod_file.read_text(encoding="utf-8")
+    root = parse(text)
+    paths = footprint_model_paths(root)
+    shapes = mod_file.parent.parent / f"{lib}.3dshapes"
+    target: Path
+    add_entry = False
+    if paths:
+        kind, raw = classify_model_path(paths[0])
+        if kind == "official":
+            return None
+        resolved = resolve_model_path(project, raw)
+        if resolved is None or resolved.is_file():
+            return None
+        target = resolved
+    else:
+        target = shapes / f"{mod_file.stem}.step"
+        add_entry = True
+    xmin, xmax, ymin, ymax, layer = footprint_bbox_xy(root)
+    height, source = infer_component_height_mm(project, "", f"{lib}:{mod_file.stem}", mpn)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(make_step_box(mod_file.stem, xmin, xmax, ymin, ymax, 0.0, height,
+                                    rgb=dummy_color_rgb(f"{lib}:{mod_file.stem}", "U")), encoding="utf-8")
+    if add_entry:
+        body = text.rstrip()
+        if not body.endswith(")"):
+            return None
+        mod_file.write_text(body[:-1].rstrip("\n") + "\n"
+                            + _STEP_BOX_MODEL.format(path=f"${{KIPRJMOD}}/lib/{lib}.3dshapes/{target.name}") + ")\n",
+                            encoding="utf-8")
+    return {"footprint": f"{lib}:{mod_file.stem}", "model": target.name, "generated": "parametric box",
+            "extents_from": layer, "dx": round(xmax - xmin, 3), "dy": round(ymax - ymin, 3),
+            "dz": round(height, 3), "height_source": source, "entry_added": add_entry}
+
+
+def _remove_stray_variable_dirs(out_dir: Path) -> None:
+    """Older versions created a literal `${KIPRJMOD}` (or other `${VAR}`) folder here from project-local model
+    paths. Remove such a folder when it holds nothing but generated dummy bodies."""
+    import shutil
+
+    for d in out_dir.glob("$*"):
+        if not d.is_dir() or not _ANY_VAR.search(d.name):
+            continue
+        files = [f for f in d.rglob("*") if f.is_file()]
+        if all(DUMMY_STEP_MARKER in f.read_text(errors="ignore")[:2048] for f in files):
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def _project_library_footprints(project: Project) -> list[tuple[str, Path]]:
+    """(library nickname, .kicad_mod) of every footprint in the project-local libraries (fp-lib-table rows inside
+    the project)."""
+    from ohmai.checks.layout import fp_lib_dirs
+
+    root = project.root.resolve()
+    out: list[tuple[str, Path]] = []
+    try:
+        libs = fp_lib_dirs(project)
+    except Exception:  # noqa: BLE001
+        libs = {}
+    for name, d in sorted(libs.items()):
+        try:
+            if not d.is_dir() or not d.resolve().is_relative_to(root):
+                continue
+        except OSError:
+            continue
+        out += [(name, m) for m in sorted(d.glob("*.kicad_mod"))]
+    return out
+
+
+def _library_index(lib_dir: Path) -> dict[str, str]:
+    """file name -> official rel path recorded in the library README (for basename collisions)."""
+    idx: dict[str, str] = {}
+    readme = lib_dir / ATTRIBUTION_FILE
+    if readme.is_file():
+        for m in re.finditer(r"(?m)^\| `([^`]+)` \| `([^`]+)` \|", readme.read_text(encoding="utf-8")):
+            idx[m.group(1)] = m.group(2)
+    return idx
+
+
+def _adopt_legacy(src: Path, dest: Path) -> None:
+    """Copy an official model from the legacy out/3dmodels cache into the library when the library lacks it."""
+    if not dest.exists() and _is_existing_official_step(src):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(src.read_bytes())
+
+
+def _backup(path: Path) -> Path:
+    import shutil
+    from datetime import datetime
+
+    bak = path.with_name(path.name + datetime.now().strftime(".%Y-%m-%d_%H%M%S.bak"))
+    shutil.copy2(path, bak)
+    return bak
+
+
+def _rewrite_official_refs(text: str, mapping: dict[str, str]) -> tuple[str, int]:
+    """Replace `(model "<official path>")` with the tracked library reference. mapping: official rel -> file name."""
+    n = 0
+
+    def sub(m: re.Match) -> str:
+        nonlocal n
+        kind, rel = classify_model_path(m.group(2))
+        if kind == "official" and rel in mapping:
+            n += 1
+            return f'{m.group(1)}{library_ref(mapping[rel])}"'
+        return m.group(0)
+
+    return re.sub(r'(\(\s*model\s+")([^"]*)"', sub, text), n
+
+
+def _attribution_text(tag: str, rows: dict[str, str], generated: list[str]) -> str:
+    lines = [
+        _ATTRIBUTION_MARK,
+        "# Project 3D models",
+        "",
+        "OhmAI keeps the 3D models of this project in this tracked folder by default. `ohmai kicad-libs models` stores",
+        "the fetched official KiCad STEP models here, and the board and the project-library footprints reference them",
+        "as `${KIPRJMOD}/lib/OhmAI_Project.3dshapes/<file>.step`. A fresh checkout therefore has every 3D body without",
+        "the gitignored `out/3dmodels/` folder or an installed KiCad 3D model library. Commit this folder.",
+        "",
+        "## Attribution",
+        "",
+        f"The official models listed below are unmodified copies from the KiCad 3D model library (kicad-packages3D, tag {tag}),",
+        "Copyright (C) The KiCad Libraries contributors. They are licensed under the Creative Commons",
+        "Attribution-ShareAlike 4.0 International License (CC-BY-SA-4.0) with the KiCad libraries exception:",
+        "",
+        "- https://creativecommons.org/licenses/by-sa/4.0/",
+        "- https://www.kicad.org/libraries/license/",
+        "",
+        "| File | Source in kicad-packages3D |",
+        "| --- | --- |",
+    ]
+    lines += [f"| `{f}` | `{src}` |" for f, src in sorted(rows.items())]
+    if generated:
+        lines += ["", "## Generated bodies", "",
+                  "Parametric box bodies generated by OhmAI for models without an official STEP (not KiCad library files):",
+                  ""]
+        lines += [f"- `{g}`" for g in sorted(generated)]
+    lines += ["", _ATTRIBUTION_END]
+    return "\n".join(lines) + "\n"
+
+
+def _is_official_kicad_model(path: Path) -> bool:
+    """True when a STEP file carries the KiCad library header (official kicad-packages3D models name KiCad or the
+    kicad StepUp tool in their header comment). Generated dummy bodies are not official."""
+    try:
+        head = path.read_text(errors="ignore")[:4096]
+    except OSError:
+        return False
+    return "ISO-10303-21" in head and DUMMY_STEP_MARKER not in head and "kicad" in head.lower()
+
+
+def _existing_official_models(lib_dir: Path, legacy: Path) -> dict[str, str]:
+    """file name -> source path in kicad-packages3D for official KiCad models already in the project library.
+    The source is taken from the legacy out/3dmodels cache when a byte-identical copy is there, else the file name."""
+    out: dict[str, str] = {}
+    if not lib_dir.is_dir():
+        return out
+    legacy_by_name: dict[str, list[Path]] = {}
+    if legacy.is_dir():
+        for f in legacy.glob("*/*.step"):
+            if f.parent.name.endswith(".3dshapes"):
+                legacy_by_name.setdefault(f.name, []).append(f)
+    for f in sorted(lib_dir.glob("*.step")):
+        if not f.is_file() or not _is_official_kicad_model(f):
+            continue
+        src = f.name
+        for c in legacy_by_name.get(f.name, []):
+            try:
+                if c.read_bytes() == f.read_bytes():
+                    src = f"{c.parent.name}/{f.name}"
+                    break
+            except OSError:
+                continue
+        out[f.name] = src
+    return out
+
+
+def _merge_generated_readme(existing: str, body: str) -> str:
+    """Existing README plus/updated generated block. User text outside the generated block (before the start marker
+    or after the end marker) is kept. A README without the marker gets the block appended. An older generated README
+    without the end marker is treated as generated when it starts with the start marker."""
+    start = existing.find(_ATTRIBUTION_MARK)
+    if start < 0:
+        return existing.rstrip("\n") + "\n\n" + body if existing.strip() else body
+    end = existing.find(_ATTRIBUTION_END, start)
+    if end < 0:
+        return existing[:start] + body
+    tail = existing[end + len(_ATTRIBUTION_END):]
+    head = existing[:start]
+    out = head + body
+    if tail.strip():
+        out = out.rstrip("\n") + "\n" + tail.lstrip("\n")
+    return out
+
+
+def _store_in_project_library(project: Project, lib_dir: Path, legacy: Path, tag: str,
+                              fetched: list[dict[str, Any]], flagged: list[dict[str, Any]], dummy_missing: bool,
+                              missing_entry_refs: dict[str, str]) -> dict[str, Any]:
+    """Point board and project-library footprints at the tracked library, add model entries for footprints without
+    one (when a body was generated), and write the attribution README."""
+    taken = _library_index(lib_dir)
+    mapping: dict[str, str] = {}
+    rows: dict[str, str] = dict((f, src) for f, src in taken.items())
+    for item in fetched:
+        rel = item["model_rel"]
+        name = library_name(rel, taken)
+        mapping[rel] = name
+        rows[name] = item.get("substituted_with") or rel
+    # official models already in the library (fetched earlier, copied by hand, or referenced through the project dir)
+    for name, src in _existing_official_models(lib_dir, legacy).items():
+        if name not in rows or rows[name] == name:
+            rows[name] = src
+    generated: list[str] = []
+    for item in flagged:
+        rel = item.get("dummy_model_rel")
+        if rel and dummy_missing:
+            name = library_name(rel, taken)
+            if (lib_dir / name).is_file():
+                generated.append(name)
+                if item["flag"] == "missing_upstream_step":
+                    mapping[rel] = name
+
+    rewritten: list[dict[str, Any]] = []
+    pcb = project.pcb
+    text = pcb.read_text(encoding="utf-8")
+    new, n = _rewrite_official_refs(text, mapping)
+    if missing_entry_refs and dummy_missing:
+        injected = _inject_models_into_pcb_text(new, missing_entry_refs)
+        if injected != new:
+            n += sum(1 for _ in missing_entry_refs)
+            new = injected
+    if new != text:
+        _backup(pcb)
+        pcb.write_text(new, encoding="utf-8")
+        rewritten.append({"file": str(pcb.relative_to(project.root)), "references": n})
+    for _lib, mod in _project_library_footprints(project):
+        t = mod.read_text(encoding="utf-8")
+        new, n = _rewrite_official_refs(t, mapping)
+        if new != t:
+            _backup(mod)
+            mod.write_text(new, encoding="utf-8")
+            rewritten.append({"file": str(mod.relative_to(project.root)), "references": n})
+
+    # drop recorded rows whose file disappeared
+    rows = {f: src for f, src in rows.items() if (lib_dir / f).is_file()}
+    if lib_dir.is_dir():
+        for f in sorted(lib_dir.glob("*.step")):
+            if f.name not in rows and DUMMY_STEP_MARKER in f.read_text(errors="ignore")[:2048]:
+                generated.append(f.name)
+    generated = sorted(set(generated))
+    attribution = None
+    if rows:
+        readme = lib_dir / ATTRIBUTION_FILE
+        body = _attribution_text(tag, rows, generated)
+        if not readme.exists():
+            readme.write_text(body, encoding="utf-8")
+        else:
+            existing = readme.read_text(encoding="utf-8")
+            merged = _merge_generated_readme(existing, body)
+            if merged != existing:
+                _backup(readme)
+                readme.write_text(merged, encoding="utf-8")
+        attribution = str(readme.relative_to(project.root))
+    return {"library_dir": str(lib_dir.relative_to(project.root)) if lib_dir.is_relative_to(project.root) else str(lib_dir),
+            "rewritten_references": rewritten, "attribution_file": attribution,
+            "library_models": sorted(rows)}
+
+
 def sync_project_models(
     project: Project,
     *,
     dummy_missing: bool = True,
     stage_pcb: Path | None = None,
 ) -> dict[str, Any]:
-    """Fetch project-referenced 3D `.step` models into `<project>/out/3dmodels/` and flag/dummy missing ones."""
+    """Fetch project-referenced official 3D `.step` models into the tracked project library
+    `<KiCad project dir>/lib/OhmAI_Project.3dshapes/`, point the board and project-library footprints at them through
+    `${KIPRJMOD}`, write the attribution README there, and flag/dummy missing ones."""
     pcb_path = project.pcb
     if not pcb_path.exists():
         raise FileNotFoundError(f"PCB file not found: {pcb_path}")
 
     tag = str(project.config.get("kicad", {}).get("libraries", "9.0.9.1"))
-    out_dir = project_models_dir(project)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["KICAD9_3DMODEL_DIR"] = str(out_dir)
+    lib_dir = project_models_dir(project)
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    legacy = legacy_models_dir(project)
+    if legacy.is_dir():
+        _remove_stray_variable_dirs(legacy)
+    taken = _library_index(lib_dir)
 
     pcb_text = pcb_path.read_text()
     root = parse(pcb_text)
@@ -452,14 +866,13 @@ def sync_project_models(
 
         models = find(fp, "model")
         model_rel = None
+        local_model = None
         if models and len(models[0]) > 1:
-            raw_path = str(models[0][1])
-            for prefix in ("${KICAD9_3DMODEL_DIR}/", "${KICAD8_3DMODEL_DIR}/", "${KISYS3DMOD}/"):
-                if raw_path.startswith(prefix):
-                    model_rel = raw_path[len(prefix) :]
-                    break
-            if model_rel is None:
-                model_rel = raw_path
+            kind, val_path = classify_model_path(str(models[0][1]))
+            if kind == "official":
+                model_rel = val_path
+            else:
+                local_model = val_path
 
         entry = by_fp.get(fp_id)
         if entry is None:
@@ -469,6 +882,7 @@ def sync_project_models(
                 "refs": [],
                 "value_sample": val,
                 "referenced_model": model_rel,
+                "local_model": local_model,
                 "bbox_kicad_mm": {
                     "xmin": round(xmin, 3),
                     "xmax": round(xmax, 3),
@@ -483,9 +897,36 @@ def sync_project_models(
             by_fp[fp_id] = entry
         entry["refs"].append(ref)
 
+    # project-library footprints that point at an official model: fetch it too, so the library footprint can be
+    # pointed at the tracked copy
+    for lib, mod in _project_library_footprints(project):
+        try:
+            node = parse(mod.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 (unreadable library footprint: reported by check 3d-models)
+            continue
+        paths = footprint_model_paths(node)
+        if not paths:
+            continue
+        kind, rel = classify_model_path(paths[0])
+        if kind != "official":
+            continue
+        fp_id = f"{lib}:{mod.stem}"
+        if fp_id in by_fp:
+            continue
+        xmin, xmax, ymin, ymax, bbox_layer = footprint_bbox_xy(node)
+        by_fp[fp_id] = {"footprint": fp_id, "refs": [f"lib:{mod.stem}"], "value_sample": mod.stem,
+                       "referenced_model": rel, "local_model": None, "library_only": True,
+                       "bbox_kicad_mm": {"xmin": round(xmin, 3), "xmax": round(xmax, 3), "ymin": round(ymin, 3),
+                                         "ymax": round(ymax, 3), "dx": round(xmax - xmin, 3),
+                                         "dy": round(ymax - ymin, 3), "layer": bbox_layer},
+                       "fp_node": node}
+
     fetched_official: list[dict[str, Any]] = []
     flagged_missing: list[dict[str, Any]] = []
     bare_copper: list[dict[str, Any]] = []
+    project_local: list[dict[str, Any]] = []
+    substituted: list[dict[str, Any]] = []
+    unresolved: list[dict[str, Any]] = []
 
     for fp_id, info in sorted(by_fp.items()):
         refs = sorted(info["refs"], key=lambda r: (re.sub(r"\d+", "", r), int(re.findall(r"\d+", r)[0]) if re.findall(r"\d+", r) else 0))
@@ -493,7 +934,19 @@ def sync_project_models(
         model_rel = info["referenced_model"]
         bbox = info["bbox_kicad_mm"]
 
-        if is_non_component_footprint(fp_id, first_ref):
+        if info.get("local_model"):
+            # project-local model (${KIPRJMOD}/..., absolute, other variables): never fetched or replaced
+            resolved = resolve_model_path(project, info["local_model"])
+            exists = bool(resolved and resolved.is_file())
+            shown = info["local_model"]
+            project_local.append({"footprint": fp_id, "refs": refs, "count": len(refs), "model": shown,
+                                  "exists": exists, "status": "project_local"})
+            if not exists:
+                unresolved.append({"footprint": fp_id, "refs": refs, "model": shown, "kind": "project_local_missing",
+                                   "reason": "missing locally: the project-local model file does not exist (not an upstream lookup; not fetched, no body generated)"})
+            continue
+
+        if is_non_component_footprint(fp_id, first_ref) and not model_rel:
             bare_copper.append(
                 {
                     "footprint": fp_id,
@@ -505,8 +958,12 @@ def sync_project_models(
             continue
 
         if model_rel:
-            dest = out_dir / model_rel
-            if _fetch_official_step(tag, model_rel, dest):
+            dest = lib_dir / library_name(model_rel, taken)
+            taken.setdefault(dest.name, model_rel)
+            _adopt_legacy(legacy / model_rel, dest)
+            syn = _synonym_for(project, model_rel)
+            cached_syn = bool(syn) and _is_existing_official_step(dest)   # substituted by an earlier run
+            if not cached_syn and _fetch_official_step(tag, model_rel, dest):
                 fetched_official.append(
                     {
                         "footprint": fp_id,
@@ -518,7 +975,31 @@ def sync_project_models(
                     }
                 )
                 continue
+            if syn and (cached_syn or _fetch_official_step(tag, syn["to"], dest)):
+                fetched_official.append(
+                    {
+                        "footprint": fp_id,
+                        "refs": refs,
+                        "count": len(refs),
+                        "model_rel": model_rel,
+                        "size_bytes": dest.stat().st_size,
+                        "status": "fetched_official_synonym",
+                        "substituted_with": syn["to"],
+                        "approximate": bool(syn.get("approximate")),
+                        "note": syn.get("note", ""),
+                    }
+                )
+                substituted.append({"footprint": fp_id, "refs": refs, "model": model_rel, "used": syn["to"],
+                                    "approximate": bool(syn.get("approximate")), "note": syn.get("note", "")})
+                continue
+            if is_non_component_footprint(fp_id, first_ref):
+                # a copper-only feature whose model path does not exist upstream: no body to generate
+                bare_copper.append({"footprint": fp_id, "refs": refs, "count": len(refs),
+                                    "status": "bare_copper_feature"})
+                continue
             reason = f"referenced `{model_rel}` returned 404 in kicad-packages3D@{tag}"
+            if model_rel in NO_OFFICIAL_MODEL:
+                reason += f" ({NO_OFFICIAL_MODEL[model_rel]})"
             flag_type = "missing_upstream_step"
             target_rel = model_rel
         else:
@@ -527,12 +1008,13 @@ def sync_project_models(
             reason = "no `(model ...)` entry in footprint"
             flag_type = "missing_model_entry"
             for r in refs:
-                missing_model_entry_refs[r] = f"${{KICAD9_3DMODEL_DIR}}/{target_rel}"
+                missing_model_entry_refs[r] = library_ref(library_name(target_rel, taken))
 
         height_mm, height_src = infer_component_height_mm(
             project, first_ref, fp_id, info["value_sample"], ref_to_bom, constraints
         )
-        dest = out_dir / target_rel
+        dest = lib_dir / library_name(target_rel, taken)
+        taken.setdefault(dest.name, target_rel)
         if dummy_missing:
             dest.parent.mkdir(parents=True, exist_ok=True)
             rgb = dummy_color_rgb(fp_id, first_ref)
@@ -548,6 +1030,9 @@ def sync_project_models(
             )
             dest.write_text(step_txt)
 
+        unresolved.append({"footprint": fp_id, "refs": refs, "model": model_rel or target_rel, "kind": flag_type,
+                           "reason": reason,
+                           "replacement": "generated dummy body" if dummy_missing else "none (--no-dummy)"})
         flagged_missing.append(
             {
                 "footprint": fp_id,
@@ -577,7 +1062,7 @@ def sync_project_models(
     total_dummy_bytes = sum(x["size_bytes"] for x in flagged_missing)
     manifest = {
         "kicad_libraries_tag": tag,
-        "models_dir": str(out_dir.relative_to(project.root)) if out_dir.is_relative_to(project.root) else str(out_dir),
+        "models_dir": str(lib_dir.relative_to(project.root)) if lib_dir.is_relative_to(project.root) else str(lib_dir),
         "total_official_files": len(fetched_official),
         "total_official_bytes": total_official_bytes,
         "total_flagged_missing": len(flagged_missing),
@@ -585,8 +1070,16 @@ def sync_project_models(
         "fetched_official": fetched_official,
         "flagged_missing": flagged_missing,
         "bare_copper_features": bare_copper,
+        "project_local_models": project_local,
+        "substituted_models": substituted,
+        "unresolved_models": unresolved,
     }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest.update(_store_in_project_library(project, lib_dir, legacy, tag, fetched_official, flagged_missing,
+                                              dummy_missing, missing_model_entry_refs))
+    report_dir = legacy
+    report_dir.mkdir(parents=True, exist_ok=True)
+    (report_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest["manifest"] = str((report_dir / "manifest.json").relative_to(project.root))
     return manifest
 
 

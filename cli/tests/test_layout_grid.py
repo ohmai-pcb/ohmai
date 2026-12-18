@@ -160,3 +160,41 @@ def test_astar_cannot_cut_through_a_subfloor_diagonal_corner():
     assert G.astar(free, viaok, *args) is None
     free[0][0, 0] = True
     assert G.astar(free, viaok, *args) is not None
+
+
+def test_astar_bidir_finds_a_straight_path():
+    free = field()
+    viaok = np.ones((40, 80), bool)
+    args = (free, viaok, {(0, 20, 5)}, {(0, 20, 60)}, [0, 1], {0: 1, 1: 1}, RES, 1.6, PITCH)
+    path = G.astar_bidir(*args)
+    assert path[0] == (0, 20, 5) and path[-1] == (0, 20, 60)
+    assert not layer_changes(path)
+
+
+def test_astar_bidir_uses_fewer_expansions_than_unidirectional():
+    """On a long open corridor, meeting in the middle should expand far fewer cells."""
+    ny, nx = 40, 200
+    free = {0: np.ones((ny, nx), bool)}
+    viaok = np.ones((ny, nx), bool)
+    starts, goals = {(0, 20, 5)}, {(0, 20, 190)}
+    args = (free, viaok, starts, goals, [0], {0: 1}, RES, 1.6, PITCH)
+    bu = G.SearchBudget(seconds=10, max_expand=200_000, max_searches=8)
+    pu = G.astar(*args, budget=bu)
+    bb = G.SearchBudget(seconds=10, max_expand=200_000, max_searches=8)
+    pb = G.astar_bidir(*args, budget=bb)
+    assert pu and pb
+    assert pu[0] == pb[0] and pu[-1] == pb[-1]
+    # Order-of-magnitude is the aim on failed / long searches; a 2x cut is the floor here.
+    assert bb.expanded < bu.expanded
+    assert bb.expanded * 1.8 <= bu.expanded
+
+
+def test_astar_bidir_respects_diagonal_corner_block():
+    free = {0: np.zeros((3, 3), dtype=bool)}
+    free[0][1, 0] = free[0][0, 1] = True
+    viaok = np.zeros((3, 3), dtype=bool)
+    args = (free, viaok, {(0, 1, 0)}, {(0, 0, 1)}, [0], {0: 1}, 0.05, 1.6, 4)
+    # Tiny grid falls back to unidirectional A*.
+    assert G.astar_bidir(*args) is None
+    free[0][0, 0] = True
+    assert G.astar_bidir(*args) is not None

@@ -119,19 +119,29 @@ def astar(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float,
         dy, dx = abs(y - cy), abs(x - cx)
         return (max(dx, dy) + 0.414 * min(dx, dy)) * res * 0.9 - spread
 
+    # h is admissible and consistent: octile distance x 0.9 to the goal centroid minus the goal spread, and every
+    # step costs at least res x min(cost_mult) (scaled in below), every penalty and via cost is >= 0.
+    hmin = min([float(v) for v in cost_mult.values()] or [1.0])
+    hmin = max(0.0, min(hmin, 1.0)) if hmin < 1.0 else 1.0
+
+    def hh(y, x):
+        return max(0.0, h(y, x)) * hmin
+
     best: dict = {}
     pq: list = []
     for s in starts:
         best[s] = 0.0
-        heapq.heappush(pq, (h(s[1], s[2]), 0.0, s, None))
+        heapq.heappush(pq, (hh(s[1], s[2]), -0.0, s, None))
     parent: dict = {}
     n = 0
     while pq:
         # Search count is checked at entry; this in-flight search may finish at the cap.
         if budget is not None and (budget.expanded >= budget.max_expand or
-                                   time.monotonic() >= budget.deadline):
+                                   (n & 255) == 0 and time.monotonic() >= budget.deadline):
             return None
-        _f, g, s, par = heapq.heappop(pq)
+        # Ties on f go to the deeper node (larger g), so open plateaus are not flooded breadth-first.
+        _f, ng_, s, par = heapq.heappop(pq)
+        g = -ng_
         if g > best.get(s, 1e18) + 1e-9 or s in parent:
             continue
         parent[s] = par
@@ -155,7 +165,7 @@ def astar(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float,
                 t = (l_, yy, xx)
                 if ng < best.get(t, 1e18):
                     best[t] = ng
-                    heapq.heappush(pq, (ng + h(yy, xx), ng, t, s))
+                    heapq.heappush(pq, (ng + hh(yy, xx), -ng, t, s))
         if viaok[y, x] and not near_path_via(parent, s, y, x, pitch_cells):
             for l2 in layers:
                 if l2 != l_ and free[l2][y, x]:
@@ -163,7 +173,116 @@ def astar(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float,
                     t = (l2, y, x)
                     if ng < best.get(t, 1e18):
                         best[t] = ng
-                        heapq.heappush(pq, (ng + h(y, x), ng, t, s))
+                        heapq.heappush(pq, (ng + hh(y, x), -ng, t, s))
+    return None
+
+
+def astar_bidir(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: float, via_cost: float,
+                pitch_cells: float, pen: dict | None = None, vpen=None, max_expand: int = 2_500_000,
+                budget: SearchBudget | None = None):
+    """Bidirectional A*. Same contract as `astar`. Falls back to `astar` on a tiny instance."""
+    if not goals or not starts:
+        return None
+    if viaok.size < 400:
+        return astar(free, viaok, starts, goals, layers, cost_mult, res, via_cost, pitch_cells,
+                     pen=pen, vpen=vpen, max_expand=max_expand, budget=budget)
+    hit = set(starts) & set(goals)
+    if hit:
+        if budget is not None:
+            if budget.reason:
+                return None
+            budget.searches += 1
+        return [next(iter(hit))]
+
+    def search(src, dst_cent):
+        cy, cx = dst_cent
+        hmin = min([float(v) for v in cost_mult.values()] or [1.0])
+        hmin = max(0.0, min(hmin, 1.0)) if hmin < 1.0 else 1.0
+
+        def hh(y, x):
+            dy, dx = abs(y - cy), abs(x - cx)
+            return max(0.0, (max(dx, dy) + 0.414 * min(dx, dy)) * res * 0.9) * hmin
+
+        best, parent, pq = {}, {}, []
+        for s in src:
+            best[s] = 0.0
+            heapq.heappush(pq, (hh(s[1], s[2]), -0.0, s, None))
+        return best, parent, pq, hh
+
+    gy = sum(g[1] for g in goals) / len(goals)
+    gx = sum(g[2] for g in goals) / len(goals)
+    sy = sum(s[1] for s in starts) / len(starts)
+    sx = sum(s[2] for s in starts) / len(starts)
+    f_best, f_parent, f_pq, f_hh = search(starts, (gy, gx))
+    b_best, b_parent, b_pq, b_hh = search(goals, (sy, sx))
+    ny, nx = viaok.shape
+    if budget is not None:
+        if budget.reason:
+            return None
+        budget.searches += 1
+    n = 0
+
+    def step(best, parent, pq, hh):
+        nonlocal n
+        if not pq:
+            return None, False
+        _f, ng_, s, par = heapq.heappop(pq)
+        g = -ng_
+        if g > best.get(s, 1e18) + 1e-9 or s in parent:
+            return None, True
+        parent[s] = par
+        l_, y, x = s
+        n += 1
+        if budget is not None:
+            budget.expanded += 1
+        if n > max_expand or (budget is not None and budget.expanded >= budget.max_expand):
+            return None, False
+        for dy, dx, c in DIRS:
+            yy, xx = y + dy, x + dx
+            if 0 <= yy < ny and 0 <= xx < nx and free[l_][yy, xx]:
+                if dy and dx and (not free[l_][y, xx] or not free[l_][yy, x]):
+                    continue
+                ng = g + c * res * cost_mult[l_] + (pen[l_][yy, xx] if pen is not None else 0.0)
+                t = (l_, yy, xx)
+                if ng < best.get(t, 1e18):
+                    best[t] = ng
+                    heapq.heappush(pq, (ng + hh(yy, xx), -ng, t, s))
+        if viaok[y, x] and not near_path_via(parent, s, y, x, pitch_cells):
+            for l2 in layers:
+                if l2 != l_ and free[l2][y, x]:
+                    ng = g + via_cost + (vpen[y, x] if vpen is not None else 0.0)
+                    t = (l2, y, x)
+                    if ng < best.get(t, 1e18):
+                        best[t] = ng
+                        heapq.heappush(pq, (ng + hh(y, x), -ng, t, s))
+        return s, True
+
+    def chain(parent, node, start_side: bool):
+        path = [node]
+        while parent.get(path[-1]) is not None:
+            path.append(parent[path[-1]])
+        return list(reversed(path)) if start_side else path
+
+    while f_pq or b_pq:
+        if budget is not None and (budget.expanded >= budget.max_expand or
+                                   (n & 255) == 0 and time.monotonic() >= budget.deadline):
+            return None
+        # Expand the open set that is behind so the fronts meet sooner.
+        use_fwd = (not b_pq) or (f_pq and len(f_best) <= len(b_best))
+        if use_fwd:
+            met, ok = step(f_best, f_parent, f_pq, f_hh)
+            if met is not None and met in b_parent:
+                return chain(f_parent, met, True) + chain(b_parent, met, False)[1:]
+            if not ok and n > max_expand:
+                return None
+        else:
+            met, ok = step(b_best, b_parent, b_pq, b_hh)
+            if met is not None and met in f_parent:
+                return chain(f_parent, met, True) + chain(b_parent, met, False)[1:]
+            if not ok and n > max_expand:
+                return None
+        if not f_pq and not b_pq:
+            break
     return None
 
 

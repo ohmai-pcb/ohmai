@@ -4,9 +4,201 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
-## 0.2.0 (unreleased)
+## 0.3.0 (2026-12-18)
 
-The `v0.2.0` tag is created at release; until then the install lines that pin `@v0.2.0` do not resolve.
+- 3D models: the attribution `README.md` in `hardware/lib/OhmAI_Project.3dshapes/` is written or updated whenever
+  that folder holds official KiCad models, including models that were already there; existing user text in the file
+  is kept.
+- 3D models: `ohmai kicad-libs models` stores fetched official KiCad STEP models in the tracked project library
+  `hardware/lib/OhmAI_Project.3dshapes/` by default (the tool's standard location, no project setting), rewrites
+  board and project-library footprint model references to `${KIPRJMOD}/lib/OhmAI_Project.3dshapes/<file>.step`
+  (timestamped `.bak`), writes `README.md` there with the CC-BY-SA-4.0 and KiCad libraries exception attribution,
+  and moves official files from the legacy gitignored `out/3dmodels/` cache. A missing project-local model is reported
+  as missing locally (never as an upstream 404). Exit status 1 when a referenced model is still missing.
+- `ohmai check 3d-models`: FAIL when kicad-cli's 3D model loader plugins cannot be found, or when a 3D render shows
+  none of the referenced component bodies (compared with a render without models).
+- `handroute.layer_rules` in `hardware/layout.yaml` is accepted (`forbid: true` or `cost: N`, by `box`, `ref` or the
+  whole board, optional `nets`), so layout checks and review briefs load again. The hand router blocks forbidden cells
+  and applies cost penalties; new check `layer-rules` reports existing copper on a forbidden layer (WARN by default).
+- `ohmai check toolchain`: an ohmai newer than an older series helper range (`==0.1.x`) is accepted; a jlcparts
+  database that differs from the lock is a warning with guidance instead of a mismatch failure.
+- `creepage`: PASS when the `.kicad_dru` carries clearance/creepage constraints (enforced by DRC), otherwise SKIPPED
+  with guidance, instead of TODO "not implemented".
+- Cached netlist in `out/` is re-exported when any sheet of the hierarchy changes, not only the root schematic.
+- `ohmai schematic build` keeps hand-placed symbols (for example mounting holes) and their `lib_symbols` entries that
+  the generator does not own, on the root sheet and sub-sheets.
+
+- Review gate fix-first rule: when an independent review fails or has open findings, the author fixes them
+  first and does not ask the owner which findings to fix and which to accept. `ohmai check review:<phase>`
+  (and `ohmai review check`) now prefix the failures with "fix first: N review finding(s) ..."; FAIL an
+  `issue` handed to the owner (`pending`, `owner-decision`, `ask-owner`, `owner-choice`, `deferred`) that does
+  not state an owner-decision category (`category: design-trade-off | hard-requirement-waiver | owner-check |
+  active-ic | connector | switch | crystal | board-outline` in Reason, or a `Category` column); FAIL a
+  `pending` row or a STATUS.md open question naming a finding that asks the owner to choose between fixing
+  and accepting; and FAIL an `issue` resolved `accepted` without evidence of the owner's acceptance (a
+  `D-NNN` recorded in docs/decisions.md, or an existing repo-relative file such as
+  `reviews/<phase>/owner.md`, in Ref or cited in Reason). Compatibility: an existing `accepted` row that
+  cites no such decision or file now FAILs until the evidence is added. The resolutions.md template, the
+  reviewer brief, AGENTS.md, the skill, the phase docs and docs/REVIEWS.md state the rule.
+- Review gate references without git history: with `anonymous: true` in `ohmai.yaml`, the `resolutions.md` Ref
+  column (`fixed`, `fixed-post-review`) and an optional reviewer-file `head:` accept `YYYY-MM-DD <repo-relative
+  evidence file>` or a decision id `D-NNN` besides commit hashes. Projects without the flag still require
+  resolvable commit hashes; unresolvable hashes now say which formats are accepted. Templates, AGENTS.md, the
+  skill and phase docs no longer assume history survives a release.
+- `ohmai kicad-libs models`: skips project-local model paths (`${KIPRJMOD}/...`, absolute, other variables) instead of
+  requesting them upstream and writing dummy bodies (no literal `${KIPRJMOD}` folder; stray ones from older runs
+  that hold only generated bodies are removed); footprints with a model path are no longer skipped as copper-only
+  features because of their reference prefix (e.g. a pin header named `JP1`); a synonym map covers official names
+  absent from the pinned 9.0.9.1 set (plus `kicad.model_synonyms`); the manifest and CLI report
+  `project_local_models`, `substituted_models` and `unresolved_models`.
+- `ohmai check 3d-models`: lists board and project-library footprints with a missing or unresolvable 3D model path
+  (resolves `${KIPRJMOD}` and the KiCad model variables). `ohmai kicad-libs import|fetch` always ships a 3D model:
+  a parametric box from the footprint extents and a package height when the source has none.
+- `ohmai layout silk`: silkscreen reference-designator policy from `layout.yaml` `silk:`. Main components (ICs,
+  connectors, inductors, power FETs, fuses, switches, LEDs, headers) keep the reference on the silkscreen, passives
+  and small discretes keep it on the fab layer only. Main labels that touch pads, vias, the board edge or other
+  labels are nudged to the nearest free spot, never further than `silk.nudge.max_distance` mm from the parent;
+  otherwise they go to the fab layer, are hidden or kept (`on_fail`) and are reported.
+- `ohmai schematic build`: multi-unit symbols. A part with `units:` (per-unit pin nets; units named by letter,
+  number or `power`) is placed with one `place:` entry per unit (`unit:`) and drawn as `(unit N)` instances that
+  share one reference, footprint and value, so ERC shows no unplaced-unit or undriven power-pin errors and the
+  netlist/PCB hold one component. The build validates pins on the wrong unit, duplicate, unknown, unplaced or
+  undeclared units (`missing_units: error|warn`) and fp/value mismatches across units. `gen-netlist` intent,
+  `readability` and `wire-ends` use each unit's own pins. Single-unit sheets are generated byte-identically; a
+  multi-unit symbol used without `units:` is now an error instead of a silently wrong sheet.
+
+
+- `layout reroute-region` reports a distinct `restored` status (JSON `failed: true`, `restored_original: true`,
+  `ok: false`, exit code 1) when the replan fails and the original copper is put back, instead of
+  `connected` / `nothing to change`.
+- `ohmai layout why-blocked --net NET [--from/--to REF[.PAD]|X,Y] [--board PCB | --staged]`: read-only
+  diagnosis of a split net. It rebuilds the handroute obstacle raster, floods each island and names the
+  obstacles on the closest frontier by category (via packing, foreign via/track, pad, net-class clearance,
+  zone/keepout, board edge) with nets, refs and coordinates. Unblock candidates (rehome one or two foreign
+  vias/tracks, or move one part 0.25/0.5/0.75 mm in a cardinal direction, passives by default) are kept only
+  when a reachability re-check confirms them and moves pass a local clearance/courtyard check.
+- `handroute route` adds the same report as `blocked` for nets it leaves split (`handroute.diagnose_nets`,
+  default 4; 0 turns it off). The handroute obstacle raster moved to `layout/obstacles.py` unchanged
+  (identical free/via arrays on a real board).
+- Autonomy bands: `autonomous_moves` in `hardware/layout.yaml` (`passives_mm`, `ics_mm`,
+  `require_decision_log`, prefixes, steps). Default 0 mm: off, every move stays an owner question. Each
+  candidate carries `autonomy: agent | in_band | needs_rip | owner_question`; out-of-band moves carry the
+  owner question text. `--apply-unblock [--dry-run]` applies the best in-band move through `apply-changes`
+  (native refill/DRC with rollback), appends a `D-NNN` entry to `docs/decisions.md` and returns a summary
+  line for the phase report. `--no-native` is a local-check-only fallback.
+- Layout phase procedure and router guide: agents fix in-band items themselves and escalate only
+  out-of-band ones, batched.
+- `ohmai layout escape-plan REF[,REF2] [--board PCB | --staged] [--json]`: joint escape planning for
+  QFN/QFP/DFN/SOIC-class parts (0.4/0.5 mm pitch). Every connected signal pin gets a via site (net-class
+  size, no via-in-pad) or an F-layer stub to open space / a same-net pad, checked geometrically against
+  net-class clearances, existing copper, keepouts, courtyards, the board edge and the other pins'
+  reservations (hole-to-hole and copper). Greedy plus a budgeted branch-and-bound staggers via rings.
+  Pour, existing, nc and single-pin pins are classified; unescaped pins carry a reason (packing,
+  clearance, courtyard, keepout, pitch_clearance, ...) and the blocking objects.
+- Placement feedback: small cardinal moves of nearby passives, confirmed by re-running the planner
+  ("move C1 0.5 mm E frees 9 via slot(s), escapes pin(s) 18,...") with the autonomy bands; `--apply-unblock`
+  applies the best in-band move through apply-changes with a D-entry. `--unrouted` plans as if before routing.
+- `--write-reservations`: opt-in sidecar `hardware/layout/escape-reservations.json`; handroute,
+  why-blocked and fanout keep other nets' reserved stubs and via sites free while it exists.
+- `ohmai check escape-plan` (phase 8, after escape-room): fails on any unescaped pin of
+  `layout.yaml escape_plan.refs`; skipped when the list is empty.
+- `ohmai.layout.blocked.apply_unblock` takes a goal text and D-entry builder so other tools reuse it.
+- `ohmai layout reroute-region --region REF|x0,y0,x1,y1 --ripup NET[,..] [--rip-fanout] [--rip-fanout-power] [--dry-run]`:
+  regional rip-up. It rips the listed nets' copper in the region and replans them together, seeded with the
+  escape plan's staggered via sites, using handroute A* with failed nets first. In-band passive moves can
+  join the plan with D-entries; out-of-band moves become owner questions. The plan is committed as ONE
+  apply-changes transaction (native refill, DRC, a gate on per-net islands and escape-plan) with full
+  rollback. The report shows islands per net before, after the rip and after the replan.
+- why-blocked, from field feedback:
+  - skip sets of 1-3 foreign runs, kept only when every removed net re-routes (`rehome_confirmed`);
+  - candidate parts taken from the whole blocking alley, with 2-move combinations;
+  - `move_reroute`, which moves parts, rips their attached copper and re-routes it with the target in one
+    confirmed candidate, applied as one transaction;
+  - `pair.reason` with `--from/--to`;
+  - `--try-move REF:DX,DY[;..]` to evaluate a proposed move set;
+  - blocker `reason` tags `clearance:copper` / `clearance:rule` with `required_mm`;
+  - a finer `grid.diagnose_res` (0.025 mm).
+- Placement is a hard constraint: candidate moves check courtyards of every part (inductors included).
+  apply-changes, including `--dry-run`, now refuses any increase in `courtyards_overlap` /
+  `pth_inside_courtyard` / `npth_inside_courtyard`.
+- Layers:
+  - without explicit `signal_layers`, routing uses every board copper layer, and inner layers cost the same as
+    outer ones (`handroute.inner.cost` 1.0, `layer_cost`);
+  - new `handroute.layer_rules` (forbid or cost per layer, by box, part courtyard or net regex);
+  - `handroute.pour_vias` (a foreign pour no longer blocks via sites).
+- Obstacle raster: grown rectangles block cells by cell centre, like pad shapes, so exact-fit pin escapes stay
+  open.
+- Escape plan:
+  - pins whose copper is locked (or whose net matches `escape_plan.keep_nets`) are `existing_locked`, also
+    with `--unrouted`;
+  - `escape_room.parts[].skip_nets` counts as skipped;
+  - reasons are `clearance:copper` / `clearance:rule` / `pitch_clearance` (with `required_mm` /
+    `available_mm`) plus `blocker_ids`;
+  - notes never suggest a clearance-rule change.
+- Fanout steers each pin to its own reserved escape site first, and reservations drop automatically for pins
+  that already carry copper.
+- Field fixes after regional rip-up testing: `--time-budget` / `--quick` and a wall-clock + A* expansion cap
+  so a costed inner-layer search returns `timeout` / `no_path` instead of hanging; inner signal layers now
+  cost 3 by default (outer first) with `pour_area_cost` in another net's inner pour; new copper is reported
+  per layer; only A*-routed rehomes are listed as confirmed; filled pours are labelled separately from
+  tracks; a both-in-footprint DRU rule (`A.memberOfFootprint('U1') && B.memberOfFootprint('U1')`) is not
+  applied to foreign copper; when `autonomous_moves` is off the report says so and still lists part moves
+  as owner questions.
+- `reroute-region` field misses: every ripped net is seeded even when its pin is still unescaped
+  (fallback site or toe stub; via sites on a foreign pad or exposed pad are refused);
+  previously-whole nets are restored first and a plan that regresses one is never preferred;
+  a seed of a still-split net is not pruned, and each prune / keep is reported with reason, round
+  and blocking ids; the replan can jointly move a small set of foreign vias (via-stack) to open a
+  still-split net; `--rip-fanout` skips power nets (planes, pours, power classes, name heuristics;
+  `--rip-fanout-power` includes them). Analog rails such as VDDA are not treated as power unless
+  listed.
+- `--rip-fanout` never rips a protected net (planes, pours, critical_loops and
+  hot-loop lists including `escape_room` inductor nets and skip_nets, locked
+  copper, a non-Default power/HV/switching net class, `reroute.protected_nets`,
+  or switching names such as SW*_NODE / HIDRV / LODRV / REGN). Naming one in
+  `--ripup` still rips it and warns. `--rip-fanout-power` does not override
+  that. Analog rails such as VDDA stay unprotected unless they appear on one
+  of those lists (or are a pour).
+- Layers named in `planes:` (for example GND=In1.Cu) are hard-forbidden for
+  signal routing in handroute, reroute-region, rehome and why-blocked. A plane's
+  own net may still use its layer.
+- via-stack runs first with a reserved share of the time and expansion budget
+  (`reroute.via_stack_share`, default 0.4) so a long replan cannot spend the
+  whole budget before it. Already-ripped vias of non-target (fanout) nets are
+  movable candidates. The report always lists candidates, attempts and a reason
+  when nothing was kept.
+- Previously-whole nets ripped in a region are restored before the target is
+  routed: A* first, then a guaranteed fallback that re-inserts their original
+  copper. A plan that would leave a previously-whole net worse is clamped back;
+  if the target cannot fit with those nets intact, the report says so
+  (`cannot_fit`) instead of returning a regression.
+- Region routing is substantially faster: path search is bidirectional A*, and
+  a coarse (2x) corridor is tried before a full-resolution search so failed
+  and long routes expand far fewer cells.
+- reroute-region checks every new via and track against the final copper set:
+  previously-whole nets are reserved (their kept or restored copper) before a
+  target via is re-placed, a through via is checked against copper on every
+  layer it spans (legacy signal copper on a declared plane layer included),
+  offenders are re-routed on the final board, and anything left is reported as
+  `copper_conflicts` with status `conflict` (never committed).
+- Change-list references are validated against the board when they are emitted:
+  a drop that names copper the same plan adds (a via moved twice) cancels that
+  add, refs that match nothing are dropped and reported, and `apply_plan`
+  refuses any stale ref before a change list is written.
+- `layout reroute-region` emits its change list as the exact difference between the board and the planned
+  final board (restored-identical copper cancels), and reports island regressions on foreign nets the plan
+  touches (`foreign_regressions`).
+- `footprint.move` takes an optional `rotation` (absolute degrees or `r90` /
+  `r180` / `r270`). apply-changes pre-checks the rotated courtyard against
+  unmoved parts and reports each move's largest pad travel against the
+  autonomy band, so a turn counts as a move.
+- New lint `ohmai check plane-layers` (phase 8): existing signal copper on a
+  declared `planes:` layer, per net in mm. WARN by default;
+  `checks.plane_layers.severity: fail` in `ohmai.yaml` makes it a FAIL.
+- Fix: `ohmai check placement` crashed on a keepout with a part-relative box (it called a missing
+  `placement._rot_box`; now `placement.rot_box`).
+
+## 0.2.0 (2026-11-13)
 
 - Roadmap: v0.2 is now layout tooling, plugin and public release. Dogfood of a real board
   through rev-A, a frozen rev-A golden project, multi-unit symbols, and dense QFN
@@ -19,8 +211,7 @@ The `v0.2.0` tag is created at release; until then the install lines that pin `@
   README uses the dark/light transparent wordmark. A 64×64 PCM-ready icon is at
   `docs/assets/logo/pcm/resources/icon.png`; there is no KiCad PCM package yet.
 - README refresh: status is v0.2 (unreleased) experimental; short sections for the new
-  layout tools and upcoming public example projects (pico-k, usb-c-12v-stereo, hohme-sense;
-  no links yet).
+  layout tools and upcoming public example projects (pico-k and other example projects; no links yet).
 - Router guide and Freerouting run-log template: `docs/routing/ROUTER-GUIDE.md` and
   `docs/routing/FREEROUTING-RUNS.md`.
 - JDK 25 auto-discovery no longer searches a hard-coded machine-local toolcache path.

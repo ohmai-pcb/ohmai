@@ -79,6 +79,10 @@ never `shortcut:` debt. End every stop/gate: `Skipped / not checked: …; residu
   `ohmai schematic build` (see `template/hardware/gen/layout/README.md`). Hand edits in eeschema are fine,
   but then keep the yaml in sync or drop the generator for that sheet (say so in the hardware README).
 - Put each part's MPN in a symbol field `MPN`, matching `bom/bom.csv`.
+- Multi-unit symbols (dual comparators, op-amps, gates, MCU banks): declare the part once with `units:` (per-unit
+  pin nets) and place each unit with `{ref: U6, unit: A|B|power, at: [...]}`; one reference, one footprint.
+  Draw the power unit too (or say `missing_units: warn` and why). Format and validation:
+  `template/hardware/gen/layout/README.md`, section "Multi-unit parts".
 - `readability` check FAILs on: a passive joined to an IC only by labels, local labels not in
   `checks.readability.allow_local_labels`, wire crossings / ambiguous junctions, overlapping text or
   symbols, wires through bodies, off-grid items, a power symbol's net name next to another node's wire or
@@ -186,7 +190,9 @@ Merging locks the schematic.
 
 ## Independent review
 Before the gate: `ohmai review start schematic`, get an independent review at the highest feasible level (skill
-section 3a), resolve every finding in `reviews/schematic/resolutions.md`; `ohmai check review:schematic` must pass.
+section 3a), resolve every finding in `reviews/schematic/resolutions.md`; `ohmai check review:schematic` must pass. Ref = a commit hash; with `anonymous: true` in `ohmai.yaml` (public repos that may ship as a fresh single commit) also `YYYY-MM-DD <repo-relative evidence file>` or `D-NNN`. Do not assume git history survives a release.
+
+**Fix first.** When an independent review fails or has open findings, fix every finding before anything else; a failed review's findings are issues to fix, not a choice for the owner. Never ask the owner which findings to fix and which to accept. Ask the owner only about a finding that genuinely needs an owner decision: a real design trade-off, a waiver of a hard requirement, an item only the owner can check (mechanical clearance, visual sign-off), or an existing owner-decision category (active ICs, connectors, switches, crystals, board outline). Record it as `pending` with its category (`category: <name>` in Reason), and record `accepted` only with evidence of the owner's acceptance (a `D-NNN` in `docs/decisions.md` or a repo-relative file where the owner approved). `ohmai check review:<phase>` enforces this (docs/REVIEWS.md, "Fix first").
 
 If this gate's `min_independence` cannot be met, try every better level first and document why each was not
 available; only then ask the owner for a waiver (`accepted_independence`, skill section 3a, docs/REVIEWS.md).

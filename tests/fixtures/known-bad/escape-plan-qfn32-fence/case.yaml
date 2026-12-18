@@ -1,0 +1,5 @@
+check: escape-plan
+bug: "capacitor C1 placed 0.45 mm from the right toes of a 0.4 mm QFN: no room to stagger escape vias for pins 18-23"
+detail: 'FAIL U1 pin 18 \[/S18\]'
+mutate:
+  - {file: hardware/kb.kicad_pcb, replace: "(at 113.5 110 90)", with: "(at 113.0 110 90)"}

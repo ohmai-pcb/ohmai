@@ -29,28 +29,33 @@ Everything below ships in 0.1.0.
   unsplit interior tees/junctions/labels. Current coverage is partial. Require generators to split at all
   pins/junctions/labels now; ship stricter detection only with clean twins + known-bad cases.
 
-## v0.2: layout tooling, plugin and public release
-- Issue-feedback work collected under 0.2.0 (unreleased): GitHub issues #1/#3/#4, plugin packaging #6,
+## v0.2.0: layout tooling, plugin and public release (2026-11-13)
+- Issue-feedback work shipped in 0.2.0: GitHub issues #1/#3/#4, plugin packaging #6,
   Freerouting 2.5.0 DSN plane-layer and NPE fixes, `apply-changes` zone add/resize/delete,
   `ohmai layout current`, handroute island counts matching KiCad, NOTICE and SPDX headers.
 - Brand logo and app icon in `docs/assets/logo/`, README wordmark, and a 64×64 `resources/icon.png`
   ready for KiCad PCM packaging.
-- README refresh: v0.2 (unreleased) status, new layout tools, and upcoming example projects
-  (pico-k, usb-c-12v-stereo, hohme-sense).
+- README refresh: v0.2 status, new layout tools, and upcoming example projects
+  (pico-k and other example projects).
 - Router guide and Freerouting run-log template (`docs/routing/`).
 - `ohmai new --github` (owner-approved `gh repo create` + first push).
 - CI and the weekly canary verified on GitHub (kicad/kicad:9.0 container, sticky comment, KiBot release);
   first real `ohmai upgrade` (kicad-cli 9.0.x) through the suites.
 
-## v0.3: design-intent checks
+## v0.3: design-intent checks (v0.3.0 released 2026-12-18)
+Shipped in `0.3.0`: layout autonomy (`why-blocked`, `escape-plan`, `reroute-region`, `plane-layers`,
+`layer-rules`), `layout silk`, `3d-models` check and tracked project-library model storage, multi-unit
+schematic build, review-gate fix-first and `anonymous: true` refs, hierarchical netlist cache invalidation,
+hand-placed symbol preservation, and `creepage` PASS/SKIP reporting.
 - Dogfood a real board through rev-A; fix every friction point in the phase guides and the CLI.
 - A reference board frozen at rev-A and added as a golden project (with layout: drc + gerbers), so
   Freerouting/KiKit upgrades get suite coverage.
-- Multi-unit symbols (op-amps, gates, MCU banks) in `schematic build`, pin-map and gen-netlist.
-- Dense QFN escape/fanout improvements.
+- Multi-unit symbols (op-amps, gates, MCU banks): `schematic build`, readability, wire-ends and gen-netlist done
+  (`units:` in the layout yaml); pin-map per unit still open.
+- Dense QFN escape/fanout improvements (shipped in 0.3.0: `escape-plan`, `why-blocked`, `reroute-region`).
 - Net voltage annotations (from the power tree) → abs-max and capacitor/resistor rating checks per pin.
-- Creepage/clearance: generate `.kicad_dru` rules from the `docs/safety.md` table and verify them
-  (plus its known-bad case).
+- Creepage/clearance: `ohmai check creepage` PASS/SKIP shipped in 0.3.0; generating `.kicad_dru` rules from
+  the `docs/safety.md` table and its known-bad case remain open.
 - Schematic visual diff (KiBot/KiRi style) posted in PRs.
 - Publish `ohmai` to PyPI: trusted-publishing job in `release.yml` (environment `pypi`), first upload.
 - passive-mpn: more vendor codes (Panasonic ERJ, KEMET, TDK C-series) and voltage/dielectric decode.

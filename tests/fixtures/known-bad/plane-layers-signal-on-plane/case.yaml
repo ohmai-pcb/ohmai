@@ -1,0 +1,7 @@
+check: plane-layers
+bug: "an 8 mm /S1 signal track left on the declared GND plane layer B.Cu"
+detail: 'B\.Cu: /S1 8\.0 mm'
+expect: {bad: WARN}
+why_bad_warn: "signal copper on a plane layer is a warning by default (ohmai.yaml checks.plane_layers.severity: fail makes it a FAIL)"
+mutate:
+  - {file: hardware/kb.kicad_pcb, replace: "(net 17 \"GND\")", with: "(net 17 \"GND\")\n\t(segment (start 100.5 101) (end 108.5 101) (width 0.2) (layer \"B.Cu\") (net 1) (uuid \"5e1a0000-0000-4000-8000-00000000a001\"))"}

@@ -236,6 +236,31 @@ def _write_summary(p, results, failed, gate=()) -> None:
     (p.out / "summary.json").write_text(json.dumps(allr, indent=2), encoding="utf-8")
 
 
+def _models_missing(p, manifest) -> list[str]:
+    """Models still missing after the models command: official models without a body (only with --no-dummy) and
+    referenced project-local files that do not exist, on the board or in a project-library footprint."""
+    from ohmai.models3d import footprint_model_paths, resolve_model_path
+    from ohmai.sexp import parse
+
+    out: list[str] = []
+    for item in manifest.get("unresolved_models") or []:
+        if item.get("kind") == "project_local_missing" or str(item.get("replacement", "")).startswith("none"):
+            out.append(f"{item['footprint']}: {item['model']}")
+    try:
+        from ohmai.checks.models3d import _lib_dirs
+        for lib, d in _lib_dirs(p):
+            for mod in sorted(d.glob("*.kicad_mod")):
+                for raw in footprint_model_paths(parse(mod.read_text(encoding="utf-8"))):
+                    r = resolve_model_path(p, raw)
+                    if r is None or not r.is_file():
+                        msg = f"library {lib}:{mod.stem}: {raw}"
+                        if msg not in out:
+                            out.append(msg)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def cmd_kicad_libs(a) -> int:
     from ohmai import kicadlibs
 
@@ -258,9 +283,12 @@ def cmd_kicad_libs(a) -> int:
 
         stage = Path(a.stage_pcb) if getattr(a, "stage_pcb", None) else None
         manifest = sync_project_models(p, dummy_missing=not getattr(a, "no_dummy", False), stage_pcb=stage)
+        missing = _models_missing(p, manifest)
+        code = 1 if missing else 0
         if getattr(a, "json", False):
+            manifest["missing_models"] = missing
             print(json.dumps(manifest, indent=2))
-            return 0
+            return code
         print(
             f"3D models synced to {manifest['models_dir']} (tag {manifest['kicad_libraries_tag']}): "
             f"{manifest['total_official_files']} official ({manifest['total_official_bytes']:,} B), "
@@ -276,9 +304,28 @@ def cmd_kicad_libs(a) -> int:
                 f"[{item['flag']}: {item['reason']}] -> "
                 f"dummy {dims['dx']:.2f}x{dims['dy']:.2f}x{dims['dz']:.2f} mm ({item['dummy_model_rel']})"
             )
+        for item in manifest.get("substituted_models", []):
+            print(f"  SUBST   {item['footprint']} ({len(item['refs'])}x): "
+                  f"{item['model']} -> {item['used']}" + (" [approximate]" if item["approximate"] else ""))
+        for item in manifest.get("project_local_models", []):
+            print(f"  LOCAL   {item['footprint']} ({item['count']}x): {item['model']} "
+                  f"({'present' if item['exists'] else 'MISSING'}; project-local, not fetched)")
+        if manifest.get("unresolved_models"):
+            print(f"unresolved 3D models: {len(manifest['unresolved_models'])}")
+            for item in manifest["unresolved_models"]:
+                print(f"  UNRESOLVED {item['footprint']} ({', '.join(item['refs'])}): {item['model']} "
+                      f"[{item['kind']}: {item['reason']}]")
         if stage:
             print(f"staged PCB with injected dummy model refs -> {stage}")
-        return 0
+        for lib in manifest.get("rewritten_references") or []:
+            print(f"  REWRITE {lib['file']}: {lib['references']} model reference(s) -> library")
+        if manifest.get("attribution_file"):
+            print(f"attribution: {manifest['attribution_file']} (commit it with the models)")
+        if missing:
+            print(f"missing 3D models: {len(missing)} (exit 1)")
+            for m in missing:
+                print(f"  MISSING-FILE {m}")
+        return code
     st, summary, details = kicadlibs.status(p)
     print(f"{st:5} {summary}")
     for d in details:
@@ -352,8 +399,11 @@ def cmd_schematic(a) -> int:
 
     p = _project()
     kicadlibs.activate(p)
-    for f in build(p, Path(a.layout) if a.layout else None):
+    warns: list[str] = []
+    for f in build(p, Path(a.layout) if a.layout else None, warns):
         print(f"wrote {f.relative_to(p.root)}")
+    for w in warns:
+        print(f"WARN {w}", file=sys.stderr)
     return 0
 
 
@@ -696,7 +746,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("kicad-libs", help="pinned official KiCad libraries: install the tag, write project lib tables, or fetch project 3D models",
                        description="Uses kicad.libraries from ohmai.yaml; symbol/footprint libs go to $OHMAI_KICAD_LIBS "
-                                   "(default ~/.cache/ohmai/kicad-libs); 3D .step models are fetched per project into out/3dmodels/.")
+                                   "(default ~/.cache/ohmai/kicad-libs); 3D .step models are fetched per project into the tracked project library "
+                                   "hardware/lib/OhmAI_Project.3dshapes/ and referenced through the project dir.")
     s.add_argument("action", choices=["install", "tables", "status", "models", "import", "fetch", "verify", "list"],
                    help="import/fetch/verify/list: vetted project-local parts the pinned libraries lack "
                         "(hardware/lib/, manifest.yaml; see skill/phases/04-parts.md)")
@@ -725,7 +776,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="fetch --source portal: which portal to probe")
     s.add_argument("--base", help="fetch --source portal: base part number (e.g. TPS63001)")
     s.add_argument("--pins", help="fetch --source portal: pin count")
-    s.add_argument("--no-dummy", action="store_true", help="models: flag missing 3D models without generating dummy .step blocks")
+    s.add_argument("--no-dummy", action="store_true", help="models: flag missing 3D models without generating dummy .step blocks (exit 1 when any model is missing)")
     s.add_argument("--stage-pcb", help="models: write a temporary .kicad_pcb with (model ...) entries injected for footprints lacking one")
     s.add_argument("--json", action="store_true", help="models: print manifest JSON")
     s.set_defaults(fn=cmd_kicad_libs)

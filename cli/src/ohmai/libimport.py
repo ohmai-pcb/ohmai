@@ -383,6 +383,13 @@ def import_part(project: Project, mpn: str, source: Path, *, package: str | None
             for f in models:
                 shutil.copy2(f, shapes / f.name)
             entry["models"] = [f.name for f in models]
+        # every imported footprint ships a 3D model: a parametric box when the source had none (or lacked the file)
+        if mods:
+            from ohmai.models3d import ensure_footprint_model
+
+            made = [r for r in (ensure_footprint_model(project, pretty / f.name, lib, mpn) for f in mods) if r]
+            if made:
+                entry["generated_models"] = made
     # ---- datasheet verification
     st = status or "imported"
     if datasheet and sym_entry:

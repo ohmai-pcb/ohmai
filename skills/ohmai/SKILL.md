@@ -7,7 +7,7 @@ description: >
   parts, schematic, layout, sourcing, fabrication and bring-up with human gates.
 license: Apache-2.0
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The OhmAI contributors -->
@@ -24,7 +24,7 @@ Plugin/skill installed does NOT mean the CLI or ERC/DRC works. Do this for new A
 existing projects before any phase work:
 
 1. Run `ohmai --version`. If absent, create an isolated venv and install the separate
-   CLI with `python -m pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.2.0#subdirectory=cli"`.
+   CLI with `python -m pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.3.0#subdirectory=cli"`.
    This tag must be published before public install; for an approved local checkout
    use `python -m pip install /path/to/ohmai/cli`. Do not claim an unpublished tag works.
 2. Run `kicad-cli version`. Require **9.x**, with reference patch **9.0.2**; respect
@@ -48,7 +48,7 @@ read `AGENTS.md` and `STATUS.md` → "Next actions", and continue the current ph
 
 **New idea** ("My idea is X, use OhmAI to make it"):
 1. Check the CLI: `ohmai --version`. If it is missing:
-   `python -m pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.2.0#subdirectory=cli"` (or `pip install -e <checkout>/cli`).
+   `python -m pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.3.0#subdirectory=cli"` (or `pip install -e <checkout>/cli`).
 2. Pick a short project name from the idea (kebab-case). Use the owner's name if they gave one.
 3. Create the repo with the idea in the owner's own words:
    `ohmai new <name> --idea "<the idea, verbatim>"` (pass `--anonymous` if the owner wants a public/anonymous repo)
@@ -255,10 +255,16 @@ Details: `docs/REVIEWS.md` in OhmAI. Configured per gate in `ohmai.yaml` → `re
    A gate with `require_kind: human` (bring-up) also needs a review file from a `kind: human` reviewer who did not
    author the files (the owner may sign when agents authored them); an agent review alone FAILs it.
 4. The reviewer reports, never edits. You answer each finding in `reviews/<phase>/resolutions.md`
-   (`fixed` + commit, or `accepted` by the owner with a reason). After fixes, re-run `ohmai review start`
+   (`fixed` + Ref, or `accepted` by the owner with a reason). Ref is a commit hash that resolves in this
+   repository. With `anonymous: true` in `ohmai.yaml` (a public repo may ship as a fresh single commit, so
+   never assume history survives) Ref may also be `YYYY-MM-DD <repo-relative evidence file>` (the file must
+   exist) or a decision id `D-NNN` (must be in `docs/decisions.md`). Without that flag only real, resolvable
+   commit hashes are accepted. A reviewer file may record the reviewed state in an optional `head:` field
+   (same formats; an unresolvable one WARNs). After fixes, re-run `ohmai review start`
    and get the reviewer to re-verify (new `files_hash`). Exception: a fix the reviewer asked for in its own
-   `[nit]` issue (citation label, typo) may be applied after the review as `fixed-post-review` + commit;
+   `[nit]` issue (citation label, typo) may be applied after the review as `fixed-post-review` + Ref (same formats);
    change nothing else in scope, or the re-verification is needed again.
+   **Fix first.** When an independent review fails or has open findings, fix every finding before anything else; a failed review's findings are issues to fix, not a choice for the owner. Never ask the owner which findings to fix and which to accept. Ask the owner only about a finding that genuinely needs an owner decision: a real design trade-off, a waiver of a hard requirement, an item only the owner can check (mechanical clearance, visual sign-off), or an existing owner-decision category (active ICs, connectors, switches, crystals, board outline). Record it as `pending` with its category (`category: <name>` in Reason), and record `accepted` only with evidence of the owner's acceptance (a `D-NNN` in `docs/decisions.md` or a repo-relative file where the owner approved). `ohmai check review:<phase>` enforces this (docs/REVIEWS.md, "Fix first").
 5. `ohmai check review:<phase>` must pass before you ask for the gate. Report the achieved independence
    level in the gate summary.
 6. Schematic/layout/generator review checklist: reuse before invent. Did this invent a tool OhmAI

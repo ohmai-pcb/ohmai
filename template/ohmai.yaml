@@ -7,6 +7,10 @@ project: "{{project_name}}"
 # When true, keep the repo free of personal/bot names, machine-local absolute paths (/Users/..., /home/...,
 # /workspace/..., /tmp/...), time-of-day timestamps (use YYYY-MM-DD only), verbatim chat quotes, and
 # cross-project references. Use role labels (`owner`, `reviewer-a`, `reviewer-b`).
+# Also changes the review gate's reference rules (no git history assumed): in resolutions.md Ref (`fixed`) and the
+# optional reviewer-file `head:`, a commit hash, `YYYY-MM-DD <repo-relative evidence file>` (file must exist) or a
+# decision id `D-NNN` (must be in docs/decisions.md) is accepted. With `anonymous: false` only resolvable commit
+# hashes are accepted.
 anonymous: false
 hardware:
   schematic: hardware/{{project_slug}}.kicad_sch
