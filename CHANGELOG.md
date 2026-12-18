@@ -4,7 +4,7 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-18)
 
 - 3D models: the attribution `README.md` in `hardware/lib/OhmAI_Project.3dshapes/` is written or updated whenever
   that folder holds official KiCad models, including models that were already there; existing user text in the file
@@ -211,8 +211,7 @@ Historical internal project names are anonymized aliases, not public repositorie
   README uses the dark/light transparent wordmark. A 64×64 PCM-ready icon is at
   `docs/assets/logo/pcm/resources/icon.png`; there is no KiCad PCM package yet.
 - README refresh: status is v0.2 (unreleased) experimental; short sections for the new
-  layout tools and upcoming public example projects (pico-k, usb-c-12v-stereo, hohme-sense;
-  no links yet).
+  layout tools and upcoming public example projects (pico-k and other example projects; no links yet).
 - Router guide and Freerouting run-log template: `docs/routing/ROUTER-GUIDE.md` and
   `docs/routing/FREEROUTING-RUNS.md`.
 - JDK 25 auto-discovery no longer searches a hard-coded machine-local toolcache path.

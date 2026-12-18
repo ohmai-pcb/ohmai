@@ -1,22 +1,22 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The OhmAI contributors -->
-# Install OhmAI (0.3.0 release preparation)
+# Install OhmAI (0.3.0)
 
 The agent plugin is **guidance only**. It bundles no CLI, third-party Python code,
 KiCad/pcbnew, Freerouting, EasyEDA/LCSC CAD content or converter. Install the CLI
 and toolchain separately **on the computer that executes checks**. Never label
 ERC/DRC enabled merely because a skill was copied.
 
-**In preparation (unreleased):** `v0.2.0` is the latest released tag; the prepared version on this branch is `0.3.0` / future tag `v0.3.0` (created at release). Do not use `@v0.3.0` remote install commands until that tag is published; install from a trusted checkout (`./cli`) for unreleased `0.3.0` work. No marketplace submission is implied.
+This guide targets OhmAI `0.3.0` (tag `v0.3.0`). No marketplace submission is implied.
 
 ## 1. CLI and KiCad (all hosts)
 
 ```sh
 python3 -m venv "$HOME/.local/share/ohmai/venv"
 . "$HOME/.local/share/ohmai/venv/bin/activate"
-# Latest released tag (v0.2.0):
-python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.2.0#subdirectory=cli'
-# For unreleased 0.3.0, install from a trusted source checkout instead:
+# From the release tag (v0.3.0):
+python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.3.0#subdirectory=cli'
+# Or from a trusted source checkout:
 # python -m pip install ./cli
 
 ohmai --version
