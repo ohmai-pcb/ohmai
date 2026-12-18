@@ -122,10 +122,11 @@ def test_synonym_used_and_reported(mproj, fake_net):
     s = sub["Package_SO:VSSOP-10_3x3mm_P0.5mm"]
     assert s["used"] == "Package_SO.3dshapes/MSOP-10_3x3mm_P0.5mm.step" and s["approximate"] is False
     # the file sits at the path the footprint asks for
-    assert (mproj.root / "out" / "3dmodels" / "Package_SO.3dshapes" / "VSSOP-10_3x3mm_P0.5mm.step").is_file()
-    # a second run keeps reporting the substitution (cached file)
+    assert (mproj.pcb.parent / "lib" / "OhmAI_Project.3dshapes" / "VSSOP-10_3x3mm_P0.5mm.step").is_file()
+    # after the first run the board points at the tracked copy through the project dir; a second run finds that file
+    assert "${KIPRJMOD}/lib/OhmAI_Project.3dshapes/VSSOP-10_3x3mm_P0.5mm.step" in mproj.pcb.read_text()
     m2 = models3d.sync_project_models(mproj)
-    assert [x["footprint"] for x in m2["substituted_models"]] == ["Package_SO:VSSOP-10_3x3mm_P0.5mm"]
+    assert not [x for x in m2["unresolved_models"] if x["footprint"] == "Package_SO:VSSOP-10_3x3mm_P0.5mm"]
 
 
 def test_missing_report_lists_unresolved_with_reason(mproj, fake_net):
@@ -144,8 +145,10 @@ def test_project_synonym_override(mproj, fake_net):
 
 
 def test_cli_prints_unresolved_and_json(mproj, fake_net, capsys):
-    assert main(["kicad-libs", "models"]) == 0
+    assert main(["kicad-libs", "models"]) == 1   # Local:LOST / Local:ABS are missing
     out = capsys.readouterr().out
     assert "UNRESOLVED" in out and "LOCAL" in out and "SUBST" in out
-    assert main(["kicad-libs", "models", "--json"]) == 0
+    assert main(["kicad-libs", "models", "--json"]) == 1     # Local:LOST / Local:ABS are missing
     assert '"unresolved_models"' in capsys.readouterr().out
+    # --no-dummy leaves official models without a body, and project-local files are missing: exit 1
+    assert main(["kicad-libs", "models", "--no-dummy"]) == 1

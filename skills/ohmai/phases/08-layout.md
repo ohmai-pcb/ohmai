@@ -75,14 +75,24 @@ Read `docs/routing/ROUTER-GUIDE.md` and `docs/routing/router-selection.md` in th
    `--apply` (timestamped `.bak`). Config: `silk:` in `hardware/layout.yaml` (docs/LAYOUT.md). Never hand-nudge labels
    across a dense board.
 6. **3D models (`ohmai kicad-libs models`)**:
-   - Run `ohmai kicad-libs models` to fetch per-project `.step` models into `out/3dmodels/` and verify 3D body coverage
-     before rendering 3D views for the gate.
+   - Standard behavior of the tool, the same for every project (no project setting or decision needed):
+     `ohmai kicad-libs models` fetches the official KiCad `.step` models the board and the project-library footprints
+     reference into the tracked project library `hardware/lib/OhmAI_Project.3dshapes/`, rewrites their model references
+     (`${KICAD9_3DMODEL_DIR}/<Lib>.3dshapes/...` and bare `<Lib>.3dshapes/...`) to
+     `${KIPRJMOD}/lib/OhmAI_Project.3dshapes/<file>.step` (timestamped `.bak` of each changed file), and writes
+     `README.md` in that folder with the CC-BY-SA-4.0 and KiCad libraries exception attribution. Commit
+     `hardware/lib/OhmAI_Project.3dshapes/`, so a fresh checkout has every 3D body without the gitignored
+     `out/3dmodels/` (only the report `manifest.json` stays there) or an installed KiCad 3D model library. Run it and
+     verify 3D body coverage before rendering 3D views for the gate.
+   - Exit status: 0 when every referenced model exists; 1 when a model is still missing (a project-local file that does
+     not exist, reported as missing locally, or, with `--no-dummy`, an official model without a body).
    - Project-local models (`${KIPRJMOD}/...`, absolute or other-variable paths) are never downloaded or replaced by a
      generated body. Official file names missing from the pinned model set are mapped to the existing equivalent (listed as
      `substituted_models`; `kicad.model_synonyms` in `ohmai.yaml` adds more). Read the `unresolved_models` report
      (printed as `UNRESOLVED`) and fix or accept each entry before the 3D render.
    - `ohmai check 3d-models` lists board and project-library footprints whose 3D model entry is missing or does not
-     resolve (`${KIPRJMOD}` = the KiCad project dir, `${KICAD9_3DMODEL_DIR}` = `out/3dmodels`). `ohmai kicad-libs
+     resolve (`${KIPRJMOD}` = the KiCad project dir; `${KICAD9_3DMODEL_DIR}` = the installed 3D library when it holds
+     the file, else `hardware/lib/OhmAI_Project.3dshapes/`). `ohmai kicad-libs
      import|fetch` always ships a model: when the source has none (or lacks the file) a parametric box from the
      footprint's fab/courtyard/pad extents and a package height is written to `hardware/lib/<lib>.3dshapes/` and
      referenced by the footprint (recorded as `generated_models` in `lib/manifest.yaml`). Replace it with the
