@@ -446,6 +446,112 @@ def check_ref(project: Project, ref: str, *, anonymous: bool | None = None) -> t
     return f"'{ref}' is not a valid reference" + hint_on, "invalid"
 
 
+# ---------- fix-first: owner decisions and acceptances in resolutions.md ----------
+
+# Owner-decision categories. Only a finding that falls in one of these may be handed to the owner;
+# every other finding from a failed review is the author's to fix.
+OWNER_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "design-trade-off": ("design-trade-off", "design-tradeoff", "trade-off", "tradeoff"),
+    "hard-requirement-waiver": ("hard-requirement-waiver", "requirement-waiver", "waiver"),
+    "owner-check": ("owner-check", "owner-only-check", "mechanical-clearance", "visual-sign-off",
+                     "visual-signoff"),
+    "active-ic": ("active-ic", "active-ics"),
+    "connector": ("connector", "connectors"),
+    "switch": ("switch", "switches"),
+    "crystal": ("crystal", "crystals"),
+    "board-outline": ("board-outline", "outline"),
+}
+OWNER_CATEGORY_LIST = ", ".join(OWNER_CATEGORIES)
+
+# resolutions that hand a finding to the owner (as opposed to resolving it)
+OWNER_HANDOFF = {"pending", "owner-decision", "owner decision", "ask-owner", "ask owner", "owner-choice",
+                 "owner choice", "deferred", "defer"}
+_CHOICE_WORDS = re.compile(
+    r"fix\s+(?:it\s+|them\s+)?or\s+(?:accept|waive|keep|leave|defer)|accept\s+(?:it\s+)?or\s+fix|"
+    r"which\s+(?:findings?|issues?|ones?)\s+(?:\w+\s+)?(?:fix|accept)|choose\s+(?:between|whether)", re.I)
+_CATEGORY = re.compile(r"\bcategory\s*[:=]\s*`?([A-Za-z][A-Za-z0-9_ -]*?)`?\s*(?:[;,.()\]]|$)", re.I | re.M)
+_DEC_ID = re.compile(r"\bD-\d{3}\b")
+_DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}\s+")
+
+
+def owner_category(row: dict) -> tuple[str | None, str | None]:
+    """(canonical category, error) for a resolutions row. The category is a `Category` column or
+    `category: <name>` in the Reason cell."""
+    raw = (row.get("category") or "").strip().strip("`")
+    if not raw:
+        m = _CATEGORY.search(row.get("reason") or "")
+        raw = m.group(1).strip() if m else ""
+    if not raw:
+        return None, None
+    key = re.sub(r"[\s_]+", "-", raw.lower())
+    for canon, aliases in OWNER_CATEGORIES.items():
+        if key in aliases:
+            return canon, None
+    return None, f"unknown owner-decision category '{raw}' (allowed: {OWNER_CATEGORY_LIST})"
+
+
+def offers_choice(text: str) -> bool:
+    """The text asks the owner to choose between fixing and accepting a finding."""
+    return bool(_CHOICE_WORDS.search(text or ""))
+
+
+def _repo_file(project: Project, token: str) -> bool:
+    token = _DATE_PREFIX.sub("", (token or "").strip().strip("`").strip())
+    if not token:
+        return False
+    pth = Path(token)
+    if pth.is_absolute() or ".." in pth.parts or token.startswith("~"):
+        return False
+    try:
+        return (project.root / pth).is_file()
+    except OSError:
+        return False
+
+
+def acceptance_evidence(project: Project, row: dict) -> str | None:
+    """None when an `accepted` row cites where the owner accepted the finding, else the error.
+
+    Evidence (independent of `anonymous`, because it records the owner's decision, not a code state):
+    - Ref = a decision id `D-NNN` with an entry in docs/decisions.md, or a repo-relative file that exists
+      (optionally prefixed by `YYYY-MM-DD`), e.g. the owner sign-off `reviews/<phase>/owner.md`;
+    - or Reason cites such a `D-NNN` / existing repo-relative file.
+    A commit hash alone is not evidence of an owner decision."""
+    have = _decision_ids(project)
+
+    def dec_ok(d: str) -> bool:
+        return have is not None and d in have
+
+    ref = (row.get("ref") or "").strip().strip("`").strip()
+    if ref:
+        if _DEC_REF.match(ref) and dec_ok(ref):
+            return None
+        if not _HEX.match(ref) and _repo_file(project, ref):
+            return None
+    reason = row.get("reason") or ""
+    if any(dec_ok(d) for d in _DEC_ID.findall(reason)):
+        return None
+    for tok in re.findall(r"`([^`]+)`|(\S+/\S+)", reason):
+        if _repo_file(project, (tok[0] or tok[1]).rstrip(",;.")):
+            return None
+    why = ""
+    if ref and _DEC_REF.match(ref) and not dec_ok(ref):
+        why = f" (decision {ref} has no entry in docs/decisions.md)"
+    elif ref and _HEX.match(ref):
+        why = " (a commit hash does not show that the owner accepted it)"
+    return ("'accepted' needs evidence of the owner's acceptance" + why + ": Ref = a decision id `D-NNN` recorded "
+            "in docs/decisions.md, or a repo-relative file where the owner approved (e.g. "
+            "`reviews/<phase>/owner.md`), or cite that D-NNN / file in Reason")
+
+
+def owner_questions(project: Project) -> list[str]:
+    """Open-question lines of STATUS.md (lines naming an `OQ-<n>` id)."""
+    p = project.root / "STATUS.md"
+    if not p.is_file():
+        return []
+    return [ln.strip() for ln in p.read_text(encoding="utf-8", errors="replace").splitlines()
+            if re.search(r"\bOQ-\d", ln)]
+
+
 # ---------- brief ----------
 
 def _identity_line(a: dict) -> str:
@@ -575,7 +681,11 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
           "- `files_hash` must be the hash above; if the files change, the author regenerates this brief and you",
           "  re-verify and update your hash.",
           f"- The author answers every issue in `reviews/{phase}/resolutions.md` (`fixed` + Ref, or `accepted`",
-          "  by the owner with a reason). You do not write resolutions."]
+          "  by the owner with a reason and evidence of the owner's acceptance). You do not write resolutions.",
+          "- Report each problem as an `issue` to be fixed. Do not frame findings as a choice for the owner",
+          "  between fixing and accepting: the author fixes failed findings first (fix first), and asks the owner",
+          "  only when a finding genuinely needs an owner decision (a design",
+          "  trade-off, a waiver of a hard requirement, or a check only the owner can do)."]
     if gate.note:
         L += ["", "## Note", gate.note]
     p = d / "BRIEF.md"
@@ -591,6 +701,13 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
             "Resolution: `fixed` (Ref = commit hash), `accepted` (By = owner, Reason required), `answered` (questions)\n"
             "`pending` (By = owner; an open owner decision), or `fixed-post-review` (Ref = commit; only for the\n"
             "reviewer's own [nit] issues: the files they name may change after the review without re-verification).\n"
+            "Fix first: a failed review finding is fixed by the author. Never ask the owner which findings to fix\n"
+            "and which to accept. `pending` (an issue waiting on the owner) is only for a real owner decision and\n"
+            "must state its category: `category: <name>` in Reason (or a `Category` column). Categories:\n"
+            + OWNER_CATEGORY_LIST + "\n"
+            + "`accepted` needs By = owner, a Reason and evidence of the owner's acceptance: Ref = a decision id\n"
+            "`D-NNN` recorded in docs/decisions.md, or a repo-relative file where the owner approved (e.g.\n"
+            "reviews/<phase>/owner.md), or that D-NNN / file cited in Reason.\n"
             + (_REF_NOTE_ANON if is_anonymous(project) else _REF_NOTE) + "\n"
             "| ID | Reviewer | Resolution | Ref | By | Reason |\n|----|----------|------------|-----|----|--------|\n",
             encoding="utf-8")

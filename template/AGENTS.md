@@ -53,6 +53,7 @@ phase guide. Skill installation alone does not enable ERC/DRC.
   agent/instructions > human). Every commit carries an `OhmAI-Author:` trailer
   (`ohmai commit -m ...`; the commit-msg hook rejects commits without it, `ohmai check commits` FAILs). Never
   rewrite history to add one; STATUS.md `authors:` only covers commits before `commits.trailer_required_since`.
+  **Fix first.** When an independent review fails or has open findings, fix every finding before anything else; a failed review's findings are issues to fix, not a choice for the owner. Never ask the owner which findings to fix and which to accept. Ask the owner only about a finding that genuinely needs an owner decision: a real design trade-off, a waiver of a hard requirement, an item only the owner can check (mechanical clearance, visual sign-off), or an existing owner-decision category (active ICs, connectors, switches, crystals, board outline). Record it as `pending` with its category (`category: <name>` in Reason), and record `accepted` only with evidence of the owner's acceptance (a `D-NNN` in `docs/decisions.md` or a repo-relative file where the owner approved). `ohmai check review:<phase>` enforces this (docs/REVIEWS.md, "Fix first").
 - **Stop at gates.** At the end of a phase, open the PR and wait. Never start the next phase before the owner
   merges.
 - **Usage limits.** If you may run out of budget or context, commit work in progress early and often

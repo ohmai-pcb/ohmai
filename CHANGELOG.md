@@ -28,6 +28,18 @@ Historical internal project names are anonymized aliases, not public repositorie
 - `ohmai schematic build` keeps hand-placed symbols (for example mounting holes) and their `lib_symbols` entries that
   the generator does not own, on the root sheet and sub-sheets.
 
+- Review gate fix-first rule: when an independent review fails or has open findings, the author fixes them
+  first and does not ask the owner which findings to fix and which to accept. `ohmai check review:<phase>`
+  (and `ohmai review check`) now prefix the failures with "fix first: N review finding(s) ..."; FAIL an
+  `issue` handed to the owner (`pending`, `owner-decision`, `ask-owner`, `owner-choice`, `deferred`) that does
+  not state an owner-decision category (`category: design-trade-off | hard-requirement-waiver | owner-check |
+  active-ic | connector | switch | crystal | board-outline` in Reason, or a `Category` column); FAIL a
+  `pending` row or a STATUS.md open question naming a finding that asks the owner to choose between fixing
+  and accepting; and FAIL an `issue` resolved `accepted` without evidence of the owner's acceptance (a
+  `D-NNN` recorded in docs/decisions.md, or an existing repo-relative file such as
+  `reviews/<phase>/owner.md`, in Ref or cited in Reason). Compatibility: an existing `accepted` row that
+  cites no such decision or file now FAILs until the evidence is added. The resolutions.md template, the
+  reviewer brief, AGENTS.md, the skill, the phase docs and docs/REVIEWS.md state the rule.
 - Review gate references without git history: with `anonymous: true` in `ohmai.yaml`, the `resolutions.md` Ref
   column (`fixed`, `fixed-post-review`) and an optional reviewer-file `head:` accept `YYYY-MM-DD <repo-relative
   evidence file>` or a decision id `D-NNN` besides commit hashes. Projects without the flag still require
