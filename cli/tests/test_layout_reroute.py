@@ -21,9 +21,23 @@ from ohmai.project import Project
 
 RULES = {"track_w": 0.2, "clearance": 0.1, "via_d": 0.45, "via_h": 0.2, "hole_hole": 0.25}
 SMALL_CY = (-0.35, -0.35, 0.35, 0.35)
-PRO = {"board": {"design_settings": {"rules": {"min_through_hole_diameter": 0.2, "min_via_diameter": 0.4,
-                                               "min_hole_to_hole": 0.25, "min_clearance": 0.1,
-                                               "min_track_width": 0.1}}}}
+PRO = {
+    "meta": {"filename": "walls.kicad_pro", "version": 3},
+    "board": {"design_settings": {"rules": {"min_through_hole_diameter": 0.2, "min_via_diameter": 0.4,
+                                            "min_hole_to_hole": 0.25, "min_clearance": 0.1,
+                                            "min_track_width": 0.1}}},
+    "net_settings": {
+        "meta": {"version": 4},
+        "classes": [{
+            "name": "Default", "clearance": 0.1, "track_width": 0.2,
+            "via_diameter": 0.45, "via_drill": 0.2,
+            "bus_width": 12, "diff_pair_gap": 0.25, "diff_pair_via_gap": 0.25,
+            "diff_pair_width": 0.2, "line_style": 0, "microvia_diameter": 0.3,
+            "microvia_drill": 0.1, "pcb_color": "rgba(0, 0, 0, 0.000)",
+            "priority": 2147483647, "schematic_color": "rgba(0, 0, 0, 0.000)", "wire_width": 6,
+        }],
+    },
+}
 
 
 def _pad(ref, x, y, net="SIG", size=(0.6, 0.6), cy=None):
