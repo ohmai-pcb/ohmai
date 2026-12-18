@@ -7,7 +7,7 @@ description: >
   parts, schematic, layout, sourcing, fabrication and bring-up with human gates.
 license: Apache-2.0
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The OhmAI contributors -->

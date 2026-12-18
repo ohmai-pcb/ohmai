@@ -29,8 +29,8 @@ Everything below ships in 0.1.0.
   unsplit interior tees/junctions/labels. Current coverage is partial. Require generators to split at all
   pins/junctions/labels now; ship stricter detection only with clean twins + known-bad cases.
 
-## v0.2: layout tooling, plugin and public release
-- Issue-feedback work collected under 0.2.0 (unreleased): GitHub issues #1/#3/#4, plugin packaging #6,
+## v0.2.0: layout tooling, plugin and public release (2026-11-13)
+- Issue-feedback work shipped in 0.2.0: GitHub issues #1/#3/#4, plugin packaging #6,
   Freerouting 2.5.0 DSN plane-layer and NPE fixes, `apply-changes` zone add/resize/delete,
   `ohmai layout current`, handroute island counts matching KiCad, NOTICE and SPDX headers.
 - Brand logo and app icon in `docs/assets/logo/`, README wordmark, and a 64×64 `resources/icon.png`
@@ -42,7 +42,11 @@ Everything below ships in 0.1.0.
 - CI and the weekly canary verified on GitHub (kicad/kicad:9.0 container, sticky comment, KiBot release);
   first real `ohmai upgrade` (kicad-cli 9.0.x) through the suites.
 
-## v0.3: design-intent checks
+## v0.3: design-intent checks (0.3.0 in preparation, unreleased)
+Combined on the `release/0.3.0` preparation branch (not yet tagged or released): layout autonomy (`why-blocked`,
+`escape-plan`, `reroute-region`, `plane-layers`, `layer-rules`), `layout silk`, `3d-models` check and tracked
+project-library model storage, multi-unit schematic build, review-gate fix-first and `anonymous: true` refs,
+hierarchical netlist cache invalidation, and hand-placed symbol preservation.
 - Dogfood a real board through rev-A; fix every friction point in the phase guides and the CLI.
 - A reference board frozen at rev-A and added as a golden project (with layout: drc + gerbers), so
   Freerouting/KiKit upgrades get suite coverage.

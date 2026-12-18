@@ -4,7 +4,7 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
-## Unreleased
+## 0.3.0 (unreleased)
 
 - 3D models: the attribution `README.md` in `hardware/lib/OhmAI_Project.3dshapes/` is written or updated whenever
   that folder holds official KiCad models, including models that were already there; existing user text in the file

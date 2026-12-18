@@ -45,7 +45,7 @@ Your agent researches parts, extracts pin tables and layout rules with exact dat
 
 ---
 
-Plugin/skill installation for Cursor, Grok Build, Grok Bot and Claude Code: [INSTALL.md](INSTALL.md). The prepared 0.2.0 plugin is guidance only; external tools are separate.
+Plugin/skill installation for Cursor, Grok Build, Grok Bot and Claude Code: [INSTALL.md](INSTALL.md). The prepared 0.3.0 plugin (unreleased) is guidance only; external tools are separate.
 
 ## Why OhmAI exists
 
@@ -63,7 +63,7 @@ OhmAI does **not** make an LLM an autonomous senior hardware engineer. Instead, 
 
 ## What works today vs. current limitations
 
-> **Status: [v0.2.0](https://github.com/ohmai-pcb/ohmai/releases/tag/v0.2.0) released (experimental / early-stage).** v0.3 work (layout autonomy, real board through rev-A) is in progress. [pico-k](https://github.com/ohmai-pcb/pico-k) is a public example design; it has not been fabricated yet. See [Example projects](#example-projects) and [ROADMAP](docs/ROADMAP.md).
+> **Status: [v0.2.0](https://github.com/ohmai-pcb/ohmai/releases/tag/v0.2.0) released (experimental / early-stage); v0.3.0 is in preparation (unreleased).** Layout autonomy, multi-unit schematic build, 3D-model/silk tooling and review-gate improvements are combined on the `release/0.3.0` branch ahead of the `v0.3.0` tag. [pico-k](https://github.com/ohmai-pcb/pico-k) is a public example design; it has not been fabricated yet. See [Example projects](#example-projects) and [ROADMAP](docs/ROADMAP.md).
 
 ### Works well today
 - **Datasheet constraint extraction & citation checking (`ohmai check constraints`, `ohmai datasheets`):** Catching pinout/direction mistakes, missing pull-ups, and unverified datasheet claims before schematic capture begins. Tracking datasheet URLs, SHA-256 digests, and cited pages in `datasheets/manifest.yaml` without committing binary `.pdf` blobs.
@@ -130,7 +130,7 @@ Details: [`skill/phases/`](skill/phases/), [`docs/ARCHITECTURE.md`](docs/ARCHITE
 
 ### Install & Create a Project
 ```bash
-pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.2.0#subdirectory=cli"   # v0.2.0 tag is created at release; before that, install from a checkout (next line)
+pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.2.0#subdirectory=cli"   # latest released tag (v0.2.0); for unreleased v0.3.0, install from a checkout (next line)
 # contributors: git clone https://github.com/ohmai-pcb/ohmai.git && cd ohmai && pip install -e "cli[dev,layout]"
 ohmai setup                            # install this release's pinned tools (no prompts)
 ohmai skill install                    # copies skill/ to ~/.cursor/skills/ohmai (use --dest for other agents)
