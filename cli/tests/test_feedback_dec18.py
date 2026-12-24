@@ -323,3 +323,33 @@ def test_generated_symbols_not_duplicated():
     new = ROOT_NEW.replace("\t(sheet (at 1 1)", '\t(symbol (lib_id "Device:R") (property "Reference" "R1"))\n\t(sheet (at 1 1)')
     text, kept = preserve_unowned(old, new)
     assert kept == [] and text == new
+
+
+def test_schkeep_skips_power_flag_and_generated_symbols():
+    from ohmai.schkeep import preserve_unowned
+
+    old = (
+        '(kicad_sch\n\t(lib_symbols\n'
+        '\t\t(symbol "Mechanical:MountingHole" (property "Reference" "H"))\n'
+        '\t\t(symbol "power:GND" (property "Reference" "#PWR"))\n'
+        '\t\t(symbol "Device:R" (property "Reference" "R"))\n\t)\n'
+        '\t(symbol (lib_id "Mechanical:MountingHole") (property "Reference" "MH1"))\n'
+        '\t(symbol (lib_id "power:GND") (property "Reference" "#PWR01"))\n'
+        '\t(symbol (lib_id "power:PWR_FLAG") (property "Reference" "#FLG01"))\n'
+        '\t(symbol (lib_id "Device:R") (property "Reference" "R16") (property "ohmai_generated" "yes"))\n'
+        '\t(symbol (lib_id "Device:C") (property "Reference" "C31"))\n'
+        '\t(sheet_instances (path "/" (page "1")))\n)\n'
+    )
+    # Root mode (keep_unmarked=True): keeps MH1 and unmarked C31, skips #PWR01, #FLG01, and generated R16
+    text_root, kept_root = preserve_unowned(old, ROOT_NEW, keep_unmarked=True)
+    assert kept_root == ["MH1", "C31"]
+    assert "#PWR01" not in text_root and "#FLG01" not in text_root and '"R16"' not in text_root
+
+    # Sub-sheet mode (keep_unmarked=False): resurrects nothing unless explicitly listed in keep_refs
+    text_sub, kept_sub = preserve_unowned(old, ROOT_NEW, keep_unmarked=False)
+    assert kept_sub == [] and text_sub == ROOT_NEW
+
+    # Sub-sheet mode with explicit keep_refs keeps only listed hand-placed symbols (never #PWR/#FLG/generated)
+    text_exp, kept_exp = preserve_unowned(old, ROOT_NEW, keep_refs=["MH1", "R16", "#PWR01"], keep_unmarked=False)
+    assert kept_exp == ["MH1"]
+    assert '"MH1"' in text_exp and '"R16"' not in text_exp and "#PWR01" not in text_exp

@@ -898,14 +898,27 @@ class Sheet:
         return "\n".join(head + self.out + ['\t(sheet_instances (path "/" (page "1")))\n\t(embedded_fonts no)\n)']) + "\n"
 
 
-def _keep_unowned(path: Path, text: str, sheet: str, warnings: list[str] | None) -> str:
+def _keep_unowned(
+    path: Path,
+    text: str,
+    sheet: str,
+    warnings: list[str] | None,
+    *,
+    keep_refs: list[str] | None = None,
+    keep_unmarked: bool = True,
+) -> str:
     """Carry over hand-placed symbols (and their lib_symbols) of an existing sheet that the generator does not own."""
     if not path.is_file():
         return text
     from ohmai.schkeep import preserve_unowned
 
     try:
-        new, kept = preserve_unowned(path.read_text(encoding="utf-8"), text)
+        new, kept = preserve_unowned(
+            path.read_text(encoding="utf-8"),
+            text,
+            keep_refs=keep_refs,
+            keep_unmarked=keep_unmarked,
+        )
     except Exception as e:  # noqa: BLE001 (an unreadable old sheet must not break the build)
         if warnings is not None:
             warnings.append(f"{sheet}: could not check hand-placed symbols in the existing sheet ({e})")
@@ -952,7 +965,7 @@ def build(project: Project, layout_dir: Path | None = None, warnings: list[str] 
         if warnings is not None:
             warnings += sh.warnings
         f = hw / f"{n}.kicad_sch"
-        text = _keep_unowned(f, text, n, warnings)
+        text = _keep_unowned(f, text, n, warnings, keep_refs=list(s.get("keep") or []), keep_unmarked=False)
         f.write_text(text, encoding="utf-8")
         written.append(f)
     # root: sheet symbols in a column, ports as sheet pins with stub + label (root is exempt from the
@@ -982,7 +995,8 @@ def build(project: Project, layout_dir: Path | None = None, warnings: list[str] 
         out += tail
         y += h + 12.7
     out.append('\t(sheet_instances (path "/" (page "1")))\n\t(embedded_fonts no)\n)')
-    root_text = _keep_unowned(project.schematic, "\n".join(out) + "\n", "root", warnings)
+    root_text = _keep_unowned(project.schematic, "\n".join(out) + "\n", "root", warnings,
+                              keep_refs=list(root.get("keep") or []), keep_unmarked=True)
     project.schematic.write_text(root_text, encoding="utf-8")
     written.insert(0, project.schematic)
     if errors:

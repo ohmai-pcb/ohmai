@@ -88,13 +88,28 @@ def _strings(block: str) -> list[str]:
     return out
 
 
-def _symbol_ref(block: str) -> str:
+GENERATED_PROP = "ohmai_generated"
+
+
+def _symbol_prop(block: str, name: str) -> str:
     for ch in _children(block):
         if _head(ch) == "property":
             vals = _strings(ch)
-            if len(vals) >= 2 and vals[0] == "Reference":
+            if len(vals) >= 2 and vals[0] == name:
                 return vals[1]
     return ""
+
+
+def _symbol_ref(block: str) -> str:
+    return _symbol_prop(block, "Reference")
+
+
+def _is_power_or_flag(ref: str) -> bool:
+    return not ref or ref.startswith(("#PWR", "#FLG"))
+
+
+def _is_generated(block: str) -> bool:
+    return _symbol_prop(block, GENERATED_PROP).lower() in ("yes", "true", "1")
 
 
 def _lib_names(lib_block: str) -> dict[str, str]:
@@ -108,14 +123,33 @@ def _lib_names(lib_block: str) -> dict[str, str]:
     return out
 
 
-def preserve_unowned(old_text: str, new_text: str) -> tuple[str, list[str]]:
-    """new_text plus the symbol instances of old_text whose reference is not produced in new_text, and their
-    lib_symbols definitions when missing. Returns (text, kept references)."""
+def preserve_unowned(
+    old_text: str,
+    new_text: str,
+    *,
+    keep_refs: set[str] | list[str] | None = None,
+    keep_unmarked: bool = True,
+) -> tuple[str, list[str]]:
+    """new_text plus hand-placed symbol instances of old_text not produced in new_text, and their
+    lib_symbols definitions when missing. Returns (text, kept references).
+
+    Always skips power/flag symbols (#PWR*, #FLG*) and generator-marked symbols (ohmai_generated=yes).
+    When keep_unmarked is False (sub-sheets owned by YAML), only symbols whose Reference is explicitly
+    listed in keep_refs are carried over."""
     old_blocks = [(a, b, old_text[a:b]) for a, b in _top_blocks(old_text)]
     new_spans = _top_blocks(new_text)
     new_blocks = [new_text[a:b] for a, b in new_spans]
     owned = {_symbol_ref(b) for b in new_blocks if _head(b) == "symbol"}
-    keep = [b for _, _, b in old_blocks if _head(b) == "symbol" and _symbol_ref(b) not in owned]
+    explicit = set(keep_refs or ())
+    keep = []
+    for _, _, b in old_blocks:
+        if _head(b) != "symbol":
+            continue
+        ref = _symbol_ref(b)
+        if _is_power_or_flag(ref) or ref in owned or _is_generated(b):
+            continue
+        if keep_unmarked or ref in explicit:
+            keep.append(b)
     if not keep:
         return new_text, []
     old_libs: dict[str, str] = {}
