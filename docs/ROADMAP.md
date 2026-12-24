@@ -60,12 +60,28 @@ hand-placed symbol preservation, and `creepage` PASS/SKIP reporting.
 - Publish `ohmai` to PyPI: trusted-publishing job in `release.yml` (environment `pypi`), first upload.
 - passive-mpn: more vendor codes (Panasonic ERJ, KEMET, TDK C-series) and voltage/dielectric decode.
 
-## v0.4: sourcing and outputs
+## v0.4: sourcing, outputs, and design-discipline gates
 - Sourcing adapters (Nexar/Octopart, LCSC, DigiKey, Mouser) that fill price/stock/lifecycle with
   source+date. Never scraped silently. (jlcparts offline search exists: `ohmai parts search`.)
 - KiKit panels / fab presets as a release step (locked already).
 - Fab profiles (JLC, PCBWay, Aisler, ...): DRC rules, BOM/PnP formats, actual-purchase import.
 - `release`: assembly drawings with pin-1 marks, STEP, iBoM, rotation-offset table per fab.
+- Placement discipline and pre-routing checkpoints: group-first locality to the IC and to external
+  connectors, visible group moats, an alignment grid, 90-degree rotation discipline, a primary-side
+  target percentage, a placement-only DRC gate, locked anchors, voltage-domain corridors, and a
+  pre-routing pad-to-pad creepage floor.
+- Schematic readability and generator upgrades: `ohmai check schematic --unchanged-nets <baseline>`,
+  frame and title-block intrusion, text-versus-symbol/wire and text-to-body distance checks,
+  wire-versus-body clearance and mid-wire foreign-pin detection, power-symbol orientation and
+  decoupling proximity, sheet fill/density and a per-sheet paper option, an entity-escaping lint,
+  root-sheet geometry and minimum box height, text and block-outline YAML keys, and per-crossing
+  allowlists.
+- Routing, copper quality and workflow checks: copper-quality metrics (diagonal share, via count,
+  short segments, staircase inflation), joint exit-threshold evaluation with the unconnected count,
+  pour-partitioning review before signal routing, current-sizing arithmetic kept separate from
+  continuity, a reproducible clean-checkout regeneration check, a connector-geography table and a
+  comparable-board density check, explicit cost-basis labeling, and `ohmai doctor` runtime-library
+  and persistent-path checks with an owner-approved re-lock path.
 
 ## v0.5: datasheet assistance
 - Datasheet → draft constraints file (pin table extraction with page anchors). Always `draft`, never

@@ -35,6 +35,11 @@ Stabilization release fixing regressions and gaps found in the v0.3.0 review:
 - **Docs & release workflow:** Fixed `handroute.inner.cost` default (`3.0`) and deduplicated `handroute.layer_rules`
   in `docs/LAYOUT.md`, cleaned up `0.3.0` changelog contradictions, fixed stale docstrings, and updated
   `.github/workflows/release.yml` to attach the built wheel to GitHub Releases on `v*` tags.
+- **CLI fixes:** `ohmai new` no longer aborts when `core.hooksPath` points at `/dev/null` or another
+  non-directory; hook installation is best-effort and the phase branch is still created. `ohmai lock` omits
+  machine-local `seen_at` paths from `toolchain.lock.yaml` when `anonymous: true`. `ohmai review start`
+  accepts `--force-with-findings` so a failed layout pre-review self-audit can still write `BRIEF.md`, with
+  the self-audit failures recorded in the brief.
 
 ## 0.3.0 (2026-12-18)
 
