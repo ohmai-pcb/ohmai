@@ -584,7 +584,7 @@ def _sources(project: Project, gate: Gate, files: list[Path]) -> list[str]:
     return src
 
 
-def start(project: Project, phase_name: str, today: str | None = None) -> Path:
+def start(project: Project, phase_name: str, today: str | None = None, force_with_findings: bool = False) -> Path:
     from ohmai.status import load
 
     phase = phase_id(phase_name)
@@ -596,12 +596,15 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
     if not files:
         raise SystemExit(f"ohmai review start: no files match the scope {gate.scope}")
     audit_details: list[str] = []
+    audit_failed: list[str] = []
     if phase == "layout":
         from ohmai.checks.placement import placement_check
         pres = placement_check(project, {})
         if pres.status == "FAIL":
             msg = "; ".join(pres.details[:5]) or pres.summary
-            raise SystemExit(f"ohmai review start layout: pre-review self-audit failed ({pres.summary}): {msg}")
+            if not force_with_findings:
+                raise SystemExit(f"ohmai review start layout: pre-review self-audit failed ({pres.summary}): {msg}")
+            audit_failed = [pres.summary, *list(pres.details)]
         if pres.status == "PASS":
             audit_details = list(pres.details)
     h, per = content_hash(project, files)
@@ -669,6 +672,11 @@ def start(project: Project, phase_name: str, today: str | None = None) -> Path:
     L += ["", "## Checklist"] + [f"- [ ] {c}" for c in CHECKLISTS.get(phase, ["Every line against its source."])]
     if audit_details:
         L += ["", "### Pre-review self-audit (`ohmai check placement`)"] + [f"- {d}" for d in audit_details]
+    if audit_failed:
+        L += ["", "### Pre-review self-audit FAILED (`ohmai check placement`)",
+              "Recorded because the brief was started with `--force-with-findings`. The layout is not ready "
+              "for approval; review these findings.",
+              *[f"- {d}" for d in audit_failed]]
     L += ["", "## Required output",
           f"Write `reviews/{phase}/<your-name>.md`"
           + (" (also accepted: " + ", ".join(f"`{p}`" for p in gate.extra_paths) + ")" if gate.extra_paths else "")

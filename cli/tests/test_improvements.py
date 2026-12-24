@@ -213,6 +213,11 @@ def test_improvement2b_3_5_placement_keepouts_checklist_and_pour(demo_proj):
     with pytest.raises(SystemExit, match="pre-review self-audit failed"):
         from ohmai.review import start
         start(demo_proj, "layout")
+    brief = start(demo_proj, "layout", force_with_findings=True)
+    brief_text = brief.read_text(encoding="utf-8")
+    assert "Pre-review self-audit FAILED" in brief_text
+    assert "LC-01" in brief_text
+    assert "--force-with-findings" in brief_text
 
 
 def test_improvement3_pourgeom_neck_with_xy():

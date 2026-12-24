@@ -378,9 +378,15 @@ def entry_for(project: Project, name: str, found: Found | None, old: dict | None
     for k in ("sha256", "hash_scope", "files", "java"):
         if found and k in found:
             e[k] = found[k]
-    if found and "path" in found:
+    if found and "path" in found and not _anonymous(project):
         e["seen_at"] = found["path"]
     return e
+
+
+def _anonymous(project: Project) -> bool:
+    """`anonymous: true` in ohmai.yaml: do not record machine-local install paths in the lock."""
+    v = project.config.get("anonymous") if isinstance(project.config, dict) else None
+    return v is True or (isinstance(v, str) and v.strip().lower() == "true")
 
 
 def make_lock(project: Project, opts: dict | None = None) -> tuple[dict, list[str], list[str]]:

@@ -299,15 +299,52 @@ def check_pre_push(
     return errs
 
 
+def _common_hooks_dir(root: Path) -> Path:
+    """The repository's own hooks directory (.git/hooks, or the common dir of a linked worktree)."""
+    res = _git(root, "rev-parse", "--git-common-dir")
+    if res.returncode == 0 and res.stdout.strip():
+        p = Path(res.stdout.strip())
+        return (p if p.is_absolute() else root / p) / "hooks"
+    return root / ".git" / "hooks"
+
+
 def hooks_dir(root: Path) -> Path:
+    """Directory git runs hooks from. When core.hooksPath (or the resolved git path) is a non-directory such as
+    /dev/null, fall back to the repository's own .git/hooks so installing hooks cannot fail on that path."""
     res = _git(root, "rev-parse", "--git-path", "hooks")
     p = Path(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else Path(".git/hooks")
-    return p if p.is_absolute() else root / p
+    d = p if p.is_absolute() else root / p
+    if d.exists() and not d.is_dir():
+        alt = _common_hooks_dir(root)
+        if alt != d and (not alt.exists() or alt.is_dir()):
+            return alt
+    return d
+
+
+def hooks_path_unusable(root: Path) -> str | None:
+    """Reason when git's configured hooks path cannot hold hook files, else None."""
+    res = _git(root, "rev-parse", "--git-path", "hooks")
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    p = Path(res.stdout.strip())
+    d = p if p.is_absolute() else root / p
+    if d.exists() and not d.is_dir():
+        return f"git hooks path {d} is not a directory (core.hooksPath)"
+    return None
 
 
 def install_hook(root: Path, force: bool = False) -> str:
     d = hooks_dir(root)
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        alt = _common_hooks_dir(root)
+        if alt == d:
+            raise
+        alt.mkdir(parents=True, exist_ok=True)
+        d = alt
+    if not d.is_dir():
+        raise OSError(f"{d}: not a directory")
     f = d / "commit-msg"
     if f.exists() and HOOK_MARK not in f.read_text(encoding="utf-8", errors="replace") and not force:
         raise FileExistsError(f"{f} exists and is not the OhmAI hook (use --force to replace it)")
