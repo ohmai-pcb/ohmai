@@ -507,7 +507,8 @@ def test_protected_net_covers_class_loops_locked_and_switching_names(tmp_path):
     cfg["critical_loops"] = [{"name": "REGN_C19-U1", "from": "C19.1", "to": "U1.8"}]
     cfg["escape_room"] = {"parts": [{"ref": "U1", "skip_nets": ["^VDDA$"]}],
                           "inductors": [{"ref": "L1", "nets": ["SW1_NODE"]}]}
-    cfg["reroute"] = {"via_stack": 0, "protected_nets": ["^SPECIAL$"]}
+    cfg["reroute"] = {"via_stack": 0, "protected_nets": ["^SPECIAL$"],
+                      "protected_names": [r"(^|[^A-Za-z])(SW[0-9]*_NODE|HIDRV[0-9]*|LODRV[0-9]*|REGN)([^A-Za-z]|$)"]}
     assert reroute.protected_reason(cfg, b, "SW1_NODE") in {"switching_name", "hot_loop", "netclass:SW_NODE"}
     assert reroute.is_protected_net(cfg, b, "Net-(U1-HIDRV1)")
     assert reroute.is_protected_net(cfg, b, "Net-(U1-LODRV1)")

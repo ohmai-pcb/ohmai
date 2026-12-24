@@ -363,7 +363,7 @@ def run_all(work: Path, names: list[str] | None = None) -> list[Outcome]:
 # Checks without a planted-bug case, with the reason (the coverage test requires every registered check to
 # have a case or an entry here).
 NOT_COVERED = {
-    "creepage": "reports PASS or SKIP from the presence of clearance rules in .kicad_dru; it never fails by itself",
+    "creepage": "reports PASS only on explicit creepage/safety-named .kicad_dru rules, otherwise TODO until docs/safety.md verification exists",
 }
 
 

@@ -440,7 +440,9 @@ def check_ref(project: Project, ref: str, *, anonymous: bool | None = None) -> t
         return None, "evidence"
     if _DEC_REF.match(ref):
         have = _decision_ids(project)
-        if have is not None and ref not in have:
+        if have is None:
+            return f"decision {ref} cannot be verified: docs/decisions.md does not exist", "invalid"
+        if ref not in have:
             return f"decision {ref} has no entry in docs/decisions.md", "invalid"
         return None, "decision"
     return f"'{ref}' is not a valid reference" + hint_on, "invalid"
@@ -495,12 +497,19 @@ def offers_choice(text: str) -> bool:
     return bool(_CHOICE_WORDS.search(text or ""))
 
 
+_ACCEPTANCE_FILES = {"docs/decisions.md", "STATUS.md"}
+
+
 def _repo_file(project: Project, token: str) -> bool:
+    """True when token names an existing owner-decision/review file (reviews/**, docs/decisions.md, or STATUS.md)."""
     token = _DATE_PREFIX.sub("", (token or "").strip().strip("`").strip())
     if not token:
         return False
     pth = Path(token)
     if pth.is_absolute() or ".." in pth.parts or token.startswith("~"):
+        return False
+    norm = pth.as_posix()
+    if not (norm.startswith("reviews/") or norm in _ACCEPTANCE_FILES):
         return False
     try:
         return (project.root / pth).is_file()

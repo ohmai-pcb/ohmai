@@ -64,8 +64,8 @@ DEFAULTS: dict = {
                 "power_classes": ["POWER", "PWR", "BATT", "HV", "GND", "SW", "SWITCH", "VBUS", "VIN"],
                 "power_nets": [],              # extra regexes treated as power / protected
                 "protected_nets": [],          # extra regexes that --rip-fanout must never rip
-                "protected_names": [           # switching / gate-drive / REGN even when class is Default
-                    r"(^|[^A-Za-z])(SW[0-9]*_NODE|HIDRV[0-9]*|LODRV[0-9]*|REGN)([^A-Za-z]|$)"],
+                "protected_names": [           # generic switching-node names even when class is Default
+                    r"(^|[^A-Za-z])(SW[0-9]*_NODE)([^A-Za-z]|$)"],
                 "via_stack": 3,                # max foreign vias moved jointly to free a still-split net (0 = off)
                 "via_stack_share": 0.4},       # fraction of the time/expansion budget reserved to run via-stack first
     # Small layout moves the agent may make without asking (docs/LAYOUT.md "Autonomy bands"). 0 = off: every

@@ -312,6 +312,7 @@ def test_newer_ohmai_accepted_for_old_series_range():
     from ohmai.toolchain import _newer_ohmai
 
     assert _newer_ohmai("0.2.0", "==0.1.x")
+    assert not _newer_ohmai("1.0.0", "==0.3.x")   # major version bump must still warn
     assert not _newer_ohmai("0.1.3", "==0.1.x")
     assert not _newer_ohmai("0.0.9", "==0.1.x")
     assert not _newer_ohmai("0.2.0", ">=0.3")
@@ -321,16 +322,27 @@ def test_jlcparts_db_mismatch_is_warning():
     from ohmai.toolchain import verify_entry
 
     st, msg = verify_entry("jlcparts", {"tier": 1, "version": "db-2026-10-31"}, {"version": "db-2026-12-13"})
-    assert st == "WARN" and "differs from the locked" in msg and "ohmai upgrade jlcparts" in msg
+    assert st == "WARN" and "installed database" in msg and "differs from the locked" in msg and "ohmai upgrade jlcparts" in msg
+    # Same db date with refreshed sha256 also warns consistently
+    st_h, msg_h = verify_entry("jlcparts", {"tier": 1, "version": "db-2026-10-31", "sha256": "aaa", "hash_scope": "portable"},
+                               {"version": "db-2026-10-31", "sha256": "bbb", "hash_scope": "portable"})
+    assert st_h == "WARN" and "different content hash" in msg_h
+    # Pip package mismatch is FAIL (tier 1 exact) and does not say "installed database"
+    st_p, msg_p = verify_entry("jlcparts", {"tier": 1, "version": "1.2.0"}, {"version": "1.3.0"})
+    assert st_p == "FAIL" and "installed database" not in msg_p
 
 
-def test_creepage_pass_with_dru_rules_and_skip_without(proj):
-    from ohmai.checks import PASS, SKIP, run
+def test_creepage_pass_with_safety_dru_and_todo_otherwise(proj):
+    from ohmai.checks import PASS, TODO, run
 
-    assert run(proj, "creepage", {}).status == SKIP
+    assert run(proj, "creepage", {}).status == TODO
+    # Generic non-safety clearance rule must NOT satisfy creepage
+    (proj.pcb.parent / "x.kicad_dru").write_text('(version 1)\n(rule "mfg" (constraint clearance (min 0.15mm)))\n')
+    assert run(proj, "creepage", {}).status == TODO
+    # Explicit safety/creepage-named rule passes
     (proj.pcb.parent / "x.kicad_dru").write_text('(version 1)\n(rule "SAFETY" (constraint clearance (min 0.5mm)))\n')
     r = run(proj, "creepage", {})
-    assert r.status == PASS and "1 clearance" in r.summary
+    assert r.status == PASS and "1 safety/creepage" in r.summary
 
 
 # ---- 7: netlist cache invalidated by any sheet ----
@@ -438,3 +450,36 @@ def test_schkeep_skips_power_flag_and_generated_symbols():
     text_exp, kept_exp = preserve_unowned(old, ROOT_NEW, keep_refs=["MH1", "R16", "#PWR01"], keep_unmarked=False)
     assert kept_exp == ["MH1"]
     assert '"MH1"' in text_exp and '"R16"' not in text_exp and "#PWR01" not in text_exp
+
+
+def test_check_ref_rejects_decision_when_decisions_md_missing(proj):
+    from ohmai.review import acceptance_evidence, check_ref
+
+    dec = proj.root / "docs" / "decisions.md"
+    if dec.exists():
+        dec.unlink()
+    err, kind = check_ref(proj, "D-001", anonymous=True)
+    assert err is not None and kind == "invalid" and "decisions.md" in err
+
+    # Unrelated repo files like README.md are NOT accepted as owner acceptance evidence
+    (proj.root / "README.md").write_text("# Demo\n")
+    ev = acceptance_evidence(proj, {"ref": "README.md", "reason": "see README.md"})
+    assert ev is not None
+
+
+def test_move_checks_catches_pairwise_collision_between_moved_parts(tmp_path):
+    from ohmai.layout import changes
+    from ohmai.layout import fixture as F
+
+    pcb = tmp_path / "b.kicad_pcb"
+    u1 = F.qfn("U1", 100, 100, nets={1: "A"}, per_side=1)
+    u2 = F.qfn("U2", 120, 100, nets={1: "B"}, per_side=1)
+    pcb.write_text(F.board([u1, u2], []))
+    cfg = {"autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "passive_prefixes": ["R"], "ic_prefixes": ["U"]}}
+    ops = [
+        {"id": "m1", "op": "footprint.move", "ref": "U1", "to": [110.0, 100.0]},
+        {"id": "m2", "op": "footprint.move", "ref": "U2", "to": [110.5, 100.0]},
+    ]
+    rows, errs = changes.move_checks(cfg, pcb, ops)
+    assert errs and any("both moved" in e for e in errs)
+    assert any(r["new_courtyard_overlaps"] for r in rows)
