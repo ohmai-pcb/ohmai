@@ -31,6 +31,20 @@ jobs:
           ohmai new /tmp/demo --idea "CI smoke test"
           cd /tmp/demo && ohmai status && ohmai check --list
           ohmai check schematic || true    # SKIPs without kicad-cli; must not crash
+      - name: Bare-install smoke test (no extras)
+        run: |
+          python -m venv /tmp/bare-venv
+          /tmp/bare-venv/bin/pip install -c cli/constraints.txt ./cli
+          /tmp/bare-venv/bin/python -c "import numpy, shapely, PIL"
+          /tmp/bare-venv/bin/ohmai new /tmp/demo-bare --idea "Bare install smoke test" --no-git
+          cd /tmp/demo-bare
+          set +e
+          out=$(/tmp/bare-venv/bin/ohmai check layout 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          test "$rc" -le 1
+          ! echo "$out" | grep -q "ModuleNotFoundError"
       - name: Wheel contains template and skill
         run: |
           pip install build && python -m build --wheel cli -o /tmp/dist   # sdist unsupported: template/ lives outside cli/

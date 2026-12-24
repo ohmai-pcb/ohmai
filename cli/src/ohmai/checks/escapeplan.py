@@ -13,8 +13,12 @@ from ohmai.project import Project
 @register("escape-plan", "Joint escape plan for fine-pitch ICs (layout.yaml escape_plan.refs): fails on any "
                          "unescaped signal pin")
 def escape_plan(project: Project, opts: dict) -> Result:
-    from ohmai.layout import config as lcfg
-    from ohmai.layout import escapeplan, placement
+    try:
+        from ohmai.layout import config as lcfg
+        from ohmai.layout import escapeplan, placement
+    except ImportError as e:
+        pkg = getattr(e, "name", None) or str(e)
+        return Result("escape-plan", SKIP, f"missing Python dependency '{pkg}': reinstall with `pip install ohmai`")
 
     try:
         cfg = lcfg.load(project, opts.get("layout_config") and project.root / opts["layout_config"])

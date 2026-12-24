@@ -129,3 +129,114 @@ def test_ensure_footprint_model_keeps_real_model(mproj, tmp_path):
     f.write_text(PAD_MOD.rstrip()[:-1] + '  (model "${KIPRJMOD}/lib/L.3dshapes/BOX_PKG.step")\n)\n')
     assert models3d.ensure_footprint_model(mproj, f, "L") is None
     assert (hw / "lib" / "L.3dshapes" / "BOX_PKG.step").read_text() == OFFICIAL
+
+
+def test_3d_models_wired_into_phase_8():
+    from ohmai import phases
+
+    assert "3d-models" in phases.BY_ID["layout"].checks
+
+
+def test_second_instance_and_second_model_path_checked(mproj):
+    hw = mproj.pcb.parent
+    (hw / "lib" / "L.3dshapes").mkdir(parents=True)
+    (hw / "lib" / "L.3dshapes" / "ok.step").write_text(OFFICIAL)
+    multi = (
+        '\t(footprint "L:MULTI"\n\t\t(layer "F.Cu")\n\t\t(at 10 10)\n'
+        '\t\t(property "Reference" "U2" (at 0 0 0) (layer "F.SilkS"))\n'
+        '\t\t(property "Value" "v" (at 0 0 0) (layer "F.Fab"))\n'
+        '\t\t(model "${KIPRJMOD}/lib/L.3dshapes/ok.step" (offset (xyz 0 0 0)))\n'
+        '\t\t(model "${KIPRJMOD}/lib/L.3dshapes/missing_second.step" (offset (xyz 0 0 0)))\n\t)\n'
+    )
+    _pcb(mproj,
+         _fp("L:SAME", "R1", "${KIPRJMOD}/lib/L.3dshapes/ok.step"),
+         _fp("L:SAME", "R2"),  # second instance of same footprint has no model
+         multi)
+    r = run(mproj, "3d-models", {})
+    assert r.status == FAIL
+    text = "\n".join(r.details)
+    assert "board L:SAME (R2): no (model ...) entry" in text
+    assert "missing_second.step: file not found" in text
+
+
+def test_render_skip_reported_in_summary(mproj, monkeypatch):
+    from ohmai import kicad, render3d
+
+    hw = mproj.pcb.parent
+    (hw / "lib" / "L.3dshapes").mkdir(parents=True)
+    (hw / "lib" / "L.3dshapes" / "ok.step").write_text(OFFICIAL)
+    _pcb(mproj, _fp("L:OK", "U1", "${KIPRJMOD}/lib/L.3dshapes/ok.step"))
+    monkeypatch.setattr(kicad, "kicad_cli", lambda: "/usr/bin/kicad-cli")
+    monkeypatch.setattr(render3d, "plugin_status", lambda exe=None: (True, "found", []))
+    monkeypatch.setattr(render3d, "render_bodies", lambda p: ("skip", "Pillow/numpy not available; 3D render comparison skipped"))
+    r = run(mproj, "3d-models", {})
+    assert r.status == PASS
+    assert "3D render comparison skipped" in r.summary
+
+
+def test_plugin_dirs_includes_macos_and_windows(tmp_path, monkeypatch):
+    from ohmai import render3d
+
+    mac_exe = tmp_path / "KiCad.app" / "Contents" / "MacOS" / "kicad-cli"
+    mac_exe.parent.mkdir(parents=True)
+    mac_exe.write_text("")
+    mac_dirs = [str(d) for d in render3d.plugin_dirs(str(mac_exe))]
+    assert any(d.endswith("KiCad.app/Contents/PlugIns/3d") for d in mac_dirs)
+    assert any("/Applications/KiCad/KiCad.app/Contents/PlugIns/3d" in d for d in mac_dirs)
+
+    pf = tmp_path / "ProgramFiles"
+    (pf / "KiCad" / "9.0" / "bin" / "scripting" / "plugins").mkdir(parents=True)
+    monkeypatch.setenv("PROGRAMFILES", str(pf))
+    win_exe = pf / "KiCad" / "9.0" / "bin" / "kicad-cli.exe"
+    win_exe.write_text("")
+    win_dirs = [str(d) for d in render3d.plugin_dirs(str(win_exe))]
+    assert any(d.endswith("bin/scripting/plugins") for d in win_dirs)
+    assert any(d.endswith("lib/kicad/plugins/3d") for d in win_dirs)
+
+
+def test_referenced_models_checks_all_model_paths(mproj):
+    from ohmai import render3d
+
+    hw = mproj.pcb.parent
+    (hw / "lib" / "L.3dshapes").mkdir(parents=True)
+    (hw / "lib" / "L.3dshapes" / "second.step").write_text(OFFICIAL)
+    multi = (
+        '\t(footprint "L:MULTI"\n\t\t(layer "F.Cu")\n\t\t(at 10 10)\n'
+        '\t\t(property "Reference" "U1" (at 0 0 0) (layer "F.SilkS"))\n'
+        '\t\t(model "${KIPRJMOD}/lib/L.3dshapes/missing_first.step" (offset (xyz 0 0 0)))\n'
+        '\t\t(model "${KIPRJMOD}/lib/L.3dshapes/second.step" (offset (xyz 0 0 0)))\n\t)\n'
+    )
+    _pcb(mproj, multi)
+    assert render3d.referenced_models(mproj) == (1, 1)
+
+
+def test_is_official_kicad_model_rejects_custom_stepup(tmp_path):
+    custom = tmp_path / "custom.step"
+    custom.write_text(
+        "ISO-10303-21;\nHEADER;\n/* Exported with kicad StepUp for custom vendor part */\n"
+        "FILE_NAME('custom.step','',('Vendor'),(''),'OCCT','FreeCAD','');\nENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    assert not models3d._is_official_kicad_model(custom)
+
+    official = tmp_path / "official.step"
+    official.write_text(
+        "ISO-10303-21;\nHEADER;\n/* Copyright (C) 2017, kicad StepUp\n"
+        " * Licensed under CC-BY-SA 4.0; see https://github.com/KiCad/kicad-packages3D/blob/master/LICENSE.md */\n"
+        "ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    assert models3d._is_official_kicad_model(official)
+
+
+def test_missing_dependency_returns_skip(mproj, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "numpy" or name.startswith("ohmai.layout.escapeplan"):
+            raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    r = run(mproj, "escape-plan", {})
+    assert r.status == SKIP and "numpy" in r.summary

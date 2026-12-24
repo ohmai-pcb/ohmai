@@ -69,16 +69,16 @@ def check_3d_models(project: Project, opts: dict) -> Result:
     checked = 0
     if project.pcb.is_file():
         root = parse(project.pcb.read_text(encoding="utf-8"))
-        groups: dict[str, dict] = {}
+        groups: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         for fp in find(root, "footprint"):
             fp_id = str(fp[1]) if len(fp) > 1 else "?"
             ref = _ref_of(fp)
             paths = footprint_model_paths(fp)
             if not paths and is_non_component_footprint(fp_id, ref):
                 continue
-            g = groups.setdefault(fp_id, {"refs": [], "paths": paths})
-            g["refs"].append(ref)
-        for fp_id, g in sorted(groups.items()):
+            groups.setdefault((fp_id, tuple(paths)), []).append(ref)
+        for (fp_id, paths_t), ref_list in sorted(groups.items()):
+            g = {"refs": ref_list, "paths": list(paths_t)}
             checked += 1
             refs = ", ".join(sorted(g["refs"]))
             where = f"board {fp_id} ({refs})"
@@ -119,6 +119,8 @@ def check_3d_models(project: Project, opts: dict) -> Result:
                 render_note = f"; {rmsg}"
             elif not found:
                 render_note = "; 3D loader plugins missing"
+            elif st in ("skip", "error"):
+                render_note = f"; {rmsg}"
         else:
             render_note = "; 3D render not checked (kicad-cli not found)"
     if not checked:
