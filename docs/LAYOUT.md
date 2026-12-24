@@ -40,7 +40,7 @@ escape-room rules with the part moved; `--ignore` leaves out parts you are about
 
 ## Sub-second placement check (`ohmai check placement`) & pre-review `layout_checklist`
 
-`ohmai check placement` (also run as part of `ohmai check layout` and enforced before `ohmai review start layout`)
+`ohmai check placement` (a standalone check, enforced before `ohmai review start layout`; it is not part of `ohmai check layout`)
 evaluates `critical_loops:`, `keepouts:`, `layout_checklist:`, and `pour:` directly against `.kicad_pcb` in `< 1 s`:
 
 - **`critical_loops`**: Checks maximum edge-to-edge pad distance (`max_mm`) and optional `same_layer: true` between pin/pad
@@ -404,7 +404,7 @@ the authority for the written board's connectivity.
 The island model matches KiCad connectivity on the stored fill: pads of the same footprint
 that touch through a custom pad's primitives (an exposed pad joined to drain legs) are one
 island, and vias and through-hole pads reach filled pours on every copper layer, including
-inner planes that are not routing layers. On the stereo reference board every net's
+inner planes that are not routing layers. On a multi-layer reference board every net's
 `initial_islands` equals a KiCad union-find count after refill. The count uses the fill stored
 in the board; refill first if the pours are stale.
 

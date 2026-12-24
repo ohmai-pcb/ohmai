@@ -82,6 +82,23 @@ hand-placed symbol preservation, and `creepage` PASS/SKIP reporting.
   continuity, a reproducible clean-checkout regeneration check, a connector-geography table and a
   comparable-board density check, explicit cost-basis labeling, and `ohmai doctor` runtime-library
   and persistent-path checks with an owner-approved re-lock path.
+- Reliability and architecture priorities (from the 0.3.1 overall review), in rank order:
+  1. Distinguish `kicad-cli` startup/loader failures (for example a missing runtime library) from design
+     failures in `kicad.version`/`kicad.run`, the checks, and `ohmai doctor`, with a regression test.
+  2. Include design-intent files (`hardware/layout.yaml`, `*.kicad_pro`, `*.kicad_dru`) in the layout
+     review hash and sources, so changing layer or creepage rules invalidates an existing layout review.
+  3. Tighten Phase 8 and review gate semantics: decide whether `ohmai check placement` joins Phase 8
+     (`ohmai check layout`) or stays standalone, and whether unwaived low reviewer independence or a
+     missing BRIEF should FAIL rather than WARN under `--gate`.
+  4. Harden schematic generation: atomic temp-file swap in `schgen.build` (no partial output on failure),
+     fail (don't warn) on `schkeep` errors, and move `schkeep` onto `sexp.py` (or emit the
+     `ohmai_generated` marker it looks for).
+  5. Split the large `layout/` modules (`steps.py`, `blocked.py`, `reroute.py`) along existing seams
+     as pure moves under the existing tests.
+  6. Replace regex parsing of `.kicad_dru`, `.kicad_mod`, and DSN files with `sexp.py`, one format at a time.
+  7. Make routing budgets deterministic (expansion counts instead of wall-clock seconds, or record the
+     budget used).
+  8. Keep tool/lock tests hermetic, so CI never depends on the KiCad libraries or tool caches of the runner.
 
 ## v0.5: datasheet assistance
 - Datasheet → draft constraints file (pin table extraction with page anchors). Always `draft`, never

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ohmai import pins
+from ohmai import kicadlibs, pins
 from ohmai import toolchain as tc
 from ohmai.checks import run
 from ohmai.cli import main
@@ -26,8 +26,19 @@ def proj(tmp_path, monkeypatch):
     assert main(["new", str(d), "--idea", "x", "--no-git"]) == 0
     monkeypatch.chdir(d)
     monkeypatch.delenv("OHMAI_ALLOW_UNPINNED", raising=False)
+    monkeypatch.delenv("OHMAI_FREEROUTING_JAR", raising=False)
+    monkeypatch.delenv("FREEROUTING_JAR", raising=False)
+    # Hermetic KiCad libraries: never depend on ~/.cache/ohmai/kicad-libs of the runner.
+    libs = tmp_path / "libs"
+    for sub in ("kicad-symbols-9.0.9.1", "kicad-footprints-9.0.9.1"):
+        (libs / sub).mkdir(parents=True)
+    (libs / "kicad-symbols-9.0.9.1" / "Device.kicad_sym").write_text("(kicad_symbol_lib)\n")
+    (libs / "kicad-footprints-9.0.9.1" / "Resistor_SMD.pretty").mkdir()
+    monkeypatch.setenv("OHMAI_KICAD_LIBS", str(libs))
     monkeypatch.setenv("OHMAI_CACHE", str(tmp_path / "cache"))
-    return find_project(d)
+    p = find_project(d)
+    kicadlibs.write_tables(p)
+    return p
 
 
 def _jar(path: Path, version: str) -> Path:
@@ -132,11 +143,16 @@ def test_allow_unpinned_turns_pin_mismatch_into_warning(proj, monkeypatch):
     assert any("freerouting" in d and "2.2.4" in d for d in r.details)
 
 
-def test_lock_refuses_installed_unpinned_freerouting(proj, tmp_path, monkeypatch):
+def test_lock_refuses_installed_unpinned_freerouting(proj, tmp_path, monkeypatch, capsys):
     jar = _jar(tmp_path / "freerouting-2.2.4.jar", "unspecified")
     monkeypatch.setenv("FREEROUTING_JAR", str(jar))
     monkeypatch.delenv("OHMAI_FREEROUTING_JAR", raising=False)
     assert main(["lock"]) == 1
+    err = capsys.readouterr().err
+    # the refusal must be the Freerouting pin, not an unrelated environment problem (e.g. missing KiCad libraries)
+    assert "freerouting: installed 2.2.4" in err and "2.5.0" in err, err
+    assert "OHMAI_ALLOW_UNPINNED=1" in err, err
+    assert "KiCad libraries" not in err, err
     assert not (proj.root / tc.LOCK_NAME).exists()
 
 
