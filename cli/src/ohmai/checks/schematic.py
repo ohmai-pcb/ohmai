@@ -65,8 +65,8 @@ def export_netlist(project: Project, opts: dict | None = None, force: bool = Fal
 
 
 def hierarchy_digest(root_sch: Path) -> str:
-    """sha256 over the relative path and content of the root schematic and every sheet reachable from it, plus the
-    project symbol libraries' ... none: only schematic sheets. Changes when any sheet in the hierarchy changes."""
+    """sha256 over the relative path and content of the root schematic and every sheet reachable from it.
+    Changes when any sheet in the hierarchy changes."""
     import hashlib
 
     from ohmai import sheets

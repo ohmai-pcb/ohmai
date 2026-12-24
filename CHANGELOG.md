@@ -4,6 +4,38 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
+## 0.3.1 (2026-12-24)
+
+Stabilization release fixing regressions and gaps found in the v0.3.0 review:
+
+- **Packaging & bare-install fix:** Promoted `numpy`, `shapely`, and `Pillow` to core dependencies in
+  `cli/pyproject.toml` (retaining the empty `[layout]` extra for backwards compatibility), pinned `Pillow==12.2.0`
+  in `cli/constraints.txt` / `cli/requirements.lock`, added `ImportError -> SKIP` guards in `checks/__init__.py`,
+  `escape-plan`, and `plane-layers`, and added a bare-install smoke test to CI.
+- **`3d-models` Phase 8 wiring & checks:** Wired `3d-models` into Phase 8 (`layout`) in `phases.py` to match
+  `README.md`; fixed `checks/models3d.py`, `render3d.py`, and `models3d.py` to inspect every footprint instance and
+  every `(model ...)` path; reported skipped/errored 3D renders in the check summary; added macOS and Windows KiCad
+  3D plugin search paths in `render3d.py`; and tightened `_is_official_kicad_model` so custom KiCad StepUp exports
+  are not misclassified as official CC-BY-SA-4.0 models.
+- **Schematic rebuild safety (`schkeep`):** Fixed `preserve_unowned` so rebuilding a schematic never resurrects
+  deleted or renamed generator-owned parts or orphaned `#PWR*` / `#FLG*` symbols on YAML-owned sub-sheets (with
+  optional per-sheet `keep:` list), while continuing to preserve hand-placed root-sheet symbols.
+- **Layout layer rules & `astar_bidir`:** Consolidated `layout/layerrules.py` into `layout/layers.py` (removing
+  dead `apply_to_search`), enforced `cost >= 1.0` and `pour_area_cost` `0` / `>= 1.0` / `"forbid"`, passed
+  `layout_config` in `checks/layerrules.py`, switched segment-vs-box checks to Liang-Barsky clipping, handled
+  footprints without courtyard or pads safely, kept `pour_area_cost` active when only scoped `layer_rules` exist on
+  a layer, added split-plane support (`{layer: set[str]}`), added the `layer-rules-forbidden-copper` known-bad
+  fixture, and restored goal/start `spread` plus seam via-pitch validation in `astar_bidir`.
+- **Gate & correctness hardening:** Tightened `creepage` to require explicit creepage or safety-named `.kicad_dru`
+  rules (otherwise `TODO` per `AGENTS.md`); capped `toolchain._newer_ohmai` to the same major version and aligned
+  `jlcparts` pip vs database mismatch handling; made `review.check_ref` reject `D-NNN` when `docs/decisions.md`
+  is missing and restricted `acceptance_evidence` file refs to `reviews/**`, `docs/decisions.md`, and `STATUS.md`;
+  checked pairwise courtyard collisions between footprints moved together in `changes.move_checks`; and made
+  `reroute.protected_names` defaults generic (`SW[0-9]*_NODE` only).
+- **Docs & release workflow:** Fixed `handroute.inner.cost` default (`3.0`) and deduplicated `handroute.layer_rules`
+  in `docs/LAYOUT.md`, cleaned up `0.3.0` changelog contradictions, fixed stale docstrings, and updated
+  `.github/workflows/release.yml` to attach the built wheel to GitHub Releases on `v*` tags.
+
 ## 0.3.0 (2026-12-18)
 
 - 3D models: the attribution `README.md` in `hardware/lib/OhmAI_Project.3dshapes/` is written or updated whenever
@@ -27,7 +59,6 @@ Historical internal project names are anonymized aliases, not public repositorie
 - Cached netlist in `out/` is re-exported when any sheet of the hierarchy changes, not only the root schematic.
 - `ohmai schematic build` keeps hand-placed symbols (for example mounting holes) and their `lib_symbols` entries that
   the generator does not own, on the root sheet and sub-sheets.
-
 - Review gate fix-first rule: when an independent review fails or has open findings, the author fixes them
   first and does not ask the owner which findings to fix and which to accept. `ohmai check review:<phase>`
   (and `ohmai review check`) now prefix the failures with "fix first: N review finding(s) ..."; FAIL an
@@ -122,8 +153,8 @@ Historical internal project names are anonymized aliases, not public repositorie
   apply-changes, including `--dry-run`, now refuses any increase in `courtyards_overlap` /
   `pth_inside_courtyard` / `npth_inside_courtyard`.
 - Layers:
-  - without explicit `signal_layers`, routing uses every board copper layer, and inner layers cost the same as
-    outer ones (`handroute.inner.cost` 1.0, `layer_cost`);
+  - without explicit `signal_layers`, routing uses every board copper layer, with inner signal layers costing
+    3.0 by default (`handroute.inner.cost`, overridable via `layer_cost`);
   - new `handroute.layer_rules` (forbid or cost per layer, by box, part courtyard or net regex);
   - `handroute.pour_vias` (a foreign pour no longer blocks via sites).
 - Obstacle raster: grown rectangles block cells by cell centre, like pad shapes, so exact-fit pin escapes stay

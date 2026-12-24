@@ -42,7 +42,7 @@ Everything below ships in 0.1.0.
 - CI and the weekly canary verified on GitHub (kicad/kicad:9.0 container, sticky comment, KiBot release);
   first real `ohmai upgrade` (kicad-cli 9.0.x) through the suites.
 
-## v0.3: design-intent checks (v0.3.0 released 2026-12-18)
+## v0.3: design-intent checks (v0.3.0 released 2026-12-18; v0.3.1 stabilization 2026-12-24)
 Shipped in `0.3.0`: layout autonomy (`why-blocked`, `escape-plan`, `reroute-region`, `plane-layers`,
 `layer-rules`), `layout silk`, `3d-models` check and tracked project-library model storage, multi-unit
 schematic build, review-gate fix-first and `anonymous: true` refs, hierarchical netlist cache invalidation,
@@ -54,7 +54,7 @@ hand-placed symbol preservation, and `creepage` PASS/SKIP reporting.
   (`units:` in the layout yaml); pin-map per unit still open.
 - Dense QFN escape/fanout improvements (shipped in 0.3.0: `escape-plan`, `why-blocked`, `reroute-region`).
 - Net voltage annotations (from the power tree) → abs-max and capacitor/resistor rating checks per pin.
-- Creepage/clearance: `ohmai check creepage` PASS/SKIP shipped in 0.3.0; generating `.kicad_dru` rules from
+- Creepage/clearance: `ohmai check creepage` PASS on explicit creepage/safety `.kicad_dru` rules (otherwise `TODO` in 0.3.1); generating `.kicad_dru` rules from
   the `docs/safety.md` table and its known-bad case remain open.
 - Schematic visual diff (KiBot/KiRi style) posted in PRs.
 - Publish `ohmai` to PyPI: trusted-publishing job in `release.yml` (environment `pypi`), first upload.

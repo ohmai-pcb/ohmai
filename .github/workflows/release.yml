@@ -2,15 +2,15 @@
 # Copyright 2026 The OhmAI contributors
 name: release
 
-# Builds the CLI wheel when a v* tag is pushed, checks the tag equals __version__, and keeps the wheel as a
-# workflow artifact. No PyPI publishing until v0.3 (docs/ROADMAP.md); install from git at the tag meanwhile.
+# Builds the CLI wheel when a v* tag is pushed, checks the tag equals __version__, uploads the wheel as a
+# workflow artifact, and attaches it to the matching GitHub Release when present.
 
 on:
   push:
     tags: ["v*"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -27,4 +27,12 @@ jobs:
       - run: python -m zipfile -l dist/*.whl | grep -q "ohmai/_data/skill/SKILL.md"
       - uses: actions/upload-artifact@v4
         with: {name: dist, path: dist/}
-
+      - name: Attach wheel to GitHub Release (if release exists)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/*.whl --clobber
+          else
+            echo "Release ${GITHUB_REF_NAME} not created yet; wheel is available as workflow artifact."
+          fi

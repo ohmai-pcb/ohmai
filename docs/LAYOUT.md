@@ -233,22 +233,11 @@ The candidate search models what a board designer does by hand:
   pad shapes.
 
 Routing layers and layer rules. With no explicit `signal_layers`, handroute and why-blocked use
-every copper layer on the board (F, In1..InN, B). Inner layers cost the same as outer ones
-(`handroute.inner.cost`, default 1.0; `layer_cost: {In2.Cu: 3}` overrides one layer). Plane
-layers (`planes`) still allow only short runs (`inner.max_run`); a path that breaks this is
-re-planned without them. Project restrictions go in `handroute.layer_rules`:
-
-```yaml
-handroute:
-  pour_vias: true            # a foreign filled pour does not block via sites (tracks still do)
-  layer_rules:
-    - {name: "no In2 under the buck", layers: [In2.Cu], ref: L1, margin: 2.0, forbid: true}
-    - {name: "avoid In1 near the charger", layers: [In1.Cu], box: [80, 60, 95, 75], cost: 4}
-    - {name: "SIG stays on top", layers: [B.Cu], nets: "^SIG$", forbid: true}
-```
-
-Each rule sets exactly one of `forbid: true` (cells blocked) or `cost: N` (a per-cell penalty).
-The area is `box`, a part's courtyard plus `margin`, or the whole board, and `nets` is a regex.
+every copper layer on the board (F, In1..InN, B). Outer layers cost 1.0 and inner signal layers
+default to `handroute.inner.cost` (3.0, so outer layers are tried first; `layer_cost: {In2.Cu: 3}`
+overrides one layer; `handroute.pour_vias: true` lets vias through foreign pours). Plane layers
+(`planes`) are reserved for their own net(s). Project layer restrictions go in
+`handroute.layer_rules` (see [Layer rules](#layer-rules-handroutelayer_rules) below).
 
 ### Regional rip-up (`ohmai layout reroute-region`)
 
