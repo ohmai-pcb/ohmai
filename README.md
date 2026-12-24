@@ -35,6 +35,8 @@ ohmai new ~/hw/my-board --anonymous --idea "A solar-powered USB-C charger for 2 
 cd ~/hw/my-board && ohmai status && ohmai check current
 ```
 
+Upgrading an existing install: `pip install ...@v0.3.1`, then `ohmai setup`, `ohmai doctor`, and in an existing project `ohmai lock`. See [INSTALL.md](INSTALL.md#upgrading-ohmai).
+
 Then tell your agent: *"My idea is a solar-powered USB-C charger for 2 phones, use OhmAI to make it."* The agent follows [`skill/SKILL.md`](skill/SKILL.md).
 
 ---

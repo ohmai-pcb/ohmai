@@ -320,6 +320,9 @@ Details: `docs/REVIEWS.md` in OhmAI. Configured per gate in `ohmai.yaml` → `re
   or `out/` survive. Commit generated sheets and libs every step; never rely on an uncommitted ohmai patch.
 - Never hand-edit tier-1 pins in `toolchain.lock.yaml`. Move one only with `ohmai upgrade` and the owner's
   go-ahead.
+- Never silently downgrade a tool, or bypass `pinned-tools.yaml` (for example with `OHMAI_ALLOW_UNPINNED=1`
+  or an older jar or binary), to work around a crash. Check `ohmai doctor` and `ohmai setup`, and check for
+  updates, first. Ask the owner before changing or bypassing a pinned tool version.
 
 ## 5. CLI cheat sheet
 

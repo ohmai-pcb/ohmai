@@ -413,6 +413,8 @@ def make_lock(project: Project, opts: dict | None = None) -> tuple[dict, list[st
     tag = kicadlibs.pinned(project)
     if tag and not tools.get("kicad-libs", {}).get("version"):
         problems.append(f"KiCad libraries {tag} (ohmai.yaml kicad.libraries) not installed: ohmai kicad-libs install")
+    from ohmai import pins
+    problems.extend(pins.installed_release_pin_problems(project, opts))
     data = {"schema": SCHEMA, "generated": {"date": date.today().isoformat(), "by": f"ohmai lock ({__version__})"},
             "tools": tools}
     if old.get("history"):

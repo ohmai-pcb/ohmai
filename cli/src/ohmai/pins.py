@@ -607,3 +607,183 @@ def install_all(*, data: dict | None = None, download: bool = True) -> tuple[lis
         errors.append(f"easyeda2kicad: failed to install {pin['version']}: {e}")
 
     return notices, errors
+
+
+# ---------------------------------------------------------------- release pins vs project lock / installed tools
+PINNED_RELEASE_TOOLS = ("freerouting", "jdk", "kicad", "easyeda2kicad")
+
+
+def _override_map(opts: dict | None) -> dict:
+    over = (opts or {}).get("toolchain")
+    return over if isinstance(over, dict) else {}
+
+
+def _found_version(found) -> str | None:
+    if found is None:
+        return None
+    if isinstance(found, dict):
+        v = found.get("version")
+        return str(v) if v is not None else None
+    return str(found)
+
+
+def _mismatch_text(tool: str, source: str, found: str, pin: dict, *, extra: str = "", lock: bool = False) -> str:
+    expected = expected_label(pin)
+    refresh = (" Run `ohmai setup`, then `ohmai lock` to refresh toolchain.lock.yaml,"
+               if lock else " Run `ohmai setup`,")
+    detail = f" ({extra})" if extra else ""
+    return (f"{tool}: {source} {found} does not match this release pin {expected}{detail}."
+            f"{refresh} or set {OVERRIDE_ENV}=1")
+
+
+def _version_problem(tool: str, source: str, found: str | None, pin: dict, *, digest: str | None = None,
+                     lock: bool = False) -> str | None:
+    if found is None:
+        return None
+    if not version_matches(found, pin):
+        return _mismatch_text(tool, source, found, pin, lock=lock)
+    # easyeda2kicad pin hashes are PyPI artifact digests, not the installed distribution.
+    if tool == "freerouting" and digest:
+        want = _sha256_list(pin)
+        if want and digest.lower() not in want:
+            return _mismatch_text(tool, source, found, pin, extra="sha256 mismatch", lock=lock)
+    return None
+
+
+def release_pin_findings(project, opts: dict | None = None) -> list[tuple[str, str]]:
+    """Compare installed and locked release tools with pinned-tools.yaml.
+
+    Optional tools that are neither installed nor locked are ignored.
+    Returns (FAIL|WARN, message). Mismatches are WARN when unpinned tools are allowed.
+    """
+    from ohmai import toolchain as tc
+
+    over = _override_map(opts)
+    allow = allow_unpinned(project.root)
+    status = "WARN" if allow else "FAIL"
+    lock = tc.load_lock(project) or {}
+    locked = lock.get("tools") or {}
+    out: list[tuple[str, str]] = []
+
+    def add(msg: str | None) -> None:
+        if msg:
+            out.append((status, msg))
+
+    kpin = tool_pin("kicad")
+    if "kicad-app" in over:
+        kfound = _found_version(over.get("kicad-app"))
+    else:
+        kfound, _ = detect_kicad()
+    add(_version_problem("kicad", "installed", kfound, kpin, lock=True))
+    klock = locked.get("kicad-app")
+    if isinstance(klock, dict) and klock.get("version") is not None:
+        add(_version_problem("kicad", "locked", str(klock["version"]), kpin, lock=True))
+
+    fpin = tool_pin("freerouting")
+    fdigest = None
+    if "freerouting" in over:
+        ff = over.get("freerouting")
+        ffound = _found_version(ff)
+        if isinstance(ff, dict) and ff.get("sha256"):
+            fdigest = str(ff["sha256"])
+    else:
+        ffound, _fpath, fdigest = detect_freerouting(fpin)
+    add(_version_problem("freerouting", "installed", ffound, fpin, digest=fdigest, lock=True))
+    flock = locked.get("freerouting")
+    if isinstance(flock, dict) and flock.get("version") is not None:
+        ldigest = str(flock["sha256"]) if flock.get("sha256") else None
+        add(_version_problem("freerouting", "locked", str(flock["version"]), fpin, digest=ldigest, lock=True))
+
+    jpin = tool_pin("jdk")
+    if "jdk" in over:
+        jfound = _found_version(over.get("jdk"))
+    else:
+        jfound, _ = detect_jdk()
+    add(_version_problem("jdk", "installed", jfound, jpin, lock=True))
+    if isinstance(flock, dict) and flock.get("java"):
+        add(_version_problem("jdk", "locked", str(flock["java"]), jpin, lock=True))
+    if "jdk" in locked and isinstance(locked.get("jdk"), dict) and locked["jdk"].get("version") is not None:
+        add(_version_problem("jdk", "locked", str(locked["jdk"]["version"]), jpin, lock=True))
+
+    epin = tool_pin("easyeda2kicad")
+    if "easyeda2kicad" in over:
+        efound = _found_version(over.get("easyeda2kicad"))
+    else:
+        efound, _ = detect_easyeda()
+    add(_version_problem("easyeda2kicad", "installed", efound, epin, lock=True))
+    elock = locked.get("easyeda2kicad")
+    if isinstance(elock, dict) and elock.get("version") is not None:
+        add(_version_problem("easyeda2kicad", "locked", str(elock["version"]), epin, lock=True))
+
+    return out
+
+
+def installed_release_pin_problems(project, opts: dict | None = None) -> list[str]:
+    """Installed pinned tools that differ from pinned-tools.yaml. Absent tools are ignored.
+    Empty when unpinned tools are allowed."""
+    if allow_unpinned(project.root):
+        return []
+    problems = []
+    for _status, msg in release_pin_findings(project, opts):
+        if " installed " in msg:
+            problems.append(msg.replace(
+                " Run `ohmai setup`, then `ohmai lock` to refresh toolchain.lock.yaml,",
+                " Run `ohmai setup`,",
+            ))
+    return problems
+
+
+def autoroute_pin_error(jar: Path, java_bin: str, root: Path | None = None) -> str | None:
+    """Error text when the Freerouting jar or Java selected for autoroute is not the release pin."""
+    if allow_unpinned(root):
+        return None
+    problems: list[str] = []
+    fpin = tool_pin("freerouting")
+    if jar.is_file():
+        ver = _jar_version(jar)
+        digest = file_sha256(jar) if jar.suffix == ".jar" else None
+        env_key = None
+        for key in ("OHMAI_FREEROUTING_JAR", "FREEROUTING_JAR"):
+            env = os.environ.get(key)
+            if not env:
+                continue
+            try:
+                same = Path(env).expanduser().resolve() == jar.resolve()
+            except OSError:
+                same = False
+            if same:
+                env_key = key
+                break
+        src = f"selected jar ({env_key})" if env_key else "selected jar"
+        if ver is None:
+            problems.append(_mismatch_text("freerouting", src, "unknown version", fpin))
+        else:
+            msg = _version_problem("freerouting", src, ver, fpin, digest=digest)
+            if msg:
+                problems.append(msg)
+    jpin = tool_pin("jdk")
+    resolved = resolve_java(java_bin) if java_bin else None
+    if resolved is None and java_bin:
+        which = shutil.which(java_bin)
+        resolved = Path(which) if which else None
+    if resolved is not None and resolved.is_file():
+        jver = java_version(resolved)
+        env_key = None
+        for key in ("FREEROUTING_JAVA", "OHMAI_FREEROUTING_JAVA"):
+            env = os.environ.get(key)
+            if not env:
+                continue
+            ep = resolve_java(env)
+            if ep and ep == resolved.resolve():
+                env_key = key
+                break
+        src = f"selected Java ({env_key})" if env_key else "selected Java"
+        if jver is None:
+            problems.append(_mismatch_text("jdk", src, "unknown version", jpin))
+        else:
+            msg = _version_problem("jdk", src, jver, jpin)
+            if msg:
+                problems.append(msg)
+    if not problems:
+        return None
+    return "; ".join(problems)

@@ -143,6 +143,7 @@ def test_freerouting_java_bin_honors_env(tmp_path: Path, monkeypatch):
 
 
 def test_run_autoroute_fails_on_npe_empty_ses(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")  # fake jar test double
     jar = tmp_path / "freerouting.jar"
     jar.write_bytes(b"pk")
     java = tmp_path / "java"
@@ -187,6 +188,7 @@ def test_run_autoroute_fails_on_npe_empty_ses(tmp_path: Path, monkeypatch):
 
 
 def test_run_autoroute_counts_real_multiline_network_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")  # fake jar test double
     import subprocess
     jar = tmp_path / 'freerouting.jar'
     jar.write_bytes(b'pk')
@@ -246,6 +248,7 @@ def test_prepare_autoroute_passes_isolated_user_data_path(tmp_path: Path, monkey
 
 
 def test_run_autoroute_appends_user_data_path_when_missing(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")  # fake jar test double
     import subprocess
     jar = tmp_path / "freerouting.jar"
     jar.write_bytes(b"pk")

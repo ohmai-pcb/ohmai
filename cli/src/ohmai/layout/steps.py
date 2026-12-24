@@ -964,6 +964,21 @@ def _freerouting_user_data_path(jar: str | None = None) -> Path:
     return path
 
 
+
+def _enforce_autoroute_pins(jar: str, java_bin: str) -> None:
+    """Refuse a Freerouting jar or Java runtime that is not this release pin."""
+    from ohmai import pins
+    root = None
+    try:
+        from ohmai.project import find_project
+        root = find_project(Path.cwd()).root
+    except Exception:
+        root = Path.cwd()
+    err = pins.autoroute_pin_error(Path(jar), java_bin, root)
+    if err:
+        raise RuntimeError(err)
+
+
 def prepare_autoroute(
     cfg: dict,
     dsn_in: Path | None = None,
@@ -1033,6 +1048,7 @@ def prepare_autoroute(
 
     jar = _freerouting_jar()
     java_bin = _freerouting_java_bin()
+    _enforce_autoroute_pins(jar, java_bin)
     # Freerouting 2.5.0 prefers nested router.autorouter.* keys; keep legacy
     # Router.* aliases for 2.2.x jars that still accept the flat form.
     cmd = [
@@ -1106,6 +1122,7 @@ def run_autoroute(prepared: dict) -> dict:
         )
     if not jar.is_file():
         raise FileNotFoundError(f"{jar}: freerouting jar not found")
+    _enforce_autoroute_pins(str(jar), java_bin)
     if java_bin == "java" and not Path(java_bin).is_file():
         # bare name — require it resolve on PATH
         import shutil

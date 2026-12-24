@@ -35,6 +35,16 @@ Stabilization release fixing regressions and gaps found in the v0.3.0 review:
 - **Docs & release workflow:** Fixed `handroute.inner.cost` default (`3.0`) and deduplicated `handroute.layer_rules`
   in `docs/LAYOUT.md`, cleaned up `0.3.0` changelog contradictions, fixed stale docstrings, and updated
   `.github/workflows/release.yml` to attach the built wheel to GitHub Releases on `v*` tags.
+- **Release tool pins enforced on upgrade:** `ohmai check toolchain` compares Freerouting, JDK, KiCad, and
+  easyeda2kicad with `pinned-tools.yaml`, both as installed and as recorded in `toolchain.lock.yaml`. A mismatch
+  fails the check (a warning when `OHMAI_ALLOW_UNPINNED=1` or `toolchain.allow_unpinned: true`). A pinned tool
+  that is not installed and not locked is not a failure. `ohmai lock` refuses to write a lock while an installed
+  pinned tool differs from the release pin, unless unpinned tools are allowed. `ohmai layout autoroute` refuses
+  a Freerouting jar or Java runtime that does not match the pin, and names `OHMAI_FREEROUTING_JAR`,
+  `FREEROUTING_JAR`, or `FREEROUTING_JAVA` when that variable selected it. KiCad `9.0.x` (including `9.0.9`)
+  and JDK major `25` (including `25.0.5.1`) still match. The skill tells agents not to silently downgrade a
+  tool or bypass `pinned-tools.yaml` to work around a crash: check `ohmai doctor` / `ohmai setup` and updates
+  first, and ask the owner before changing or bypassing a pinned tool version.
 - **CLI fixes:** `ohmai new` no longer aborts when `core.hooksPath` points at `/dev/null` or another
   non-directory; hook installation is best-effort and the phase branch is still created. `ohmai lock` omits
   machine-local `seen_at` paths from `toolchain.lock.yaml` when `anonymous: true`. `ohmai review start`

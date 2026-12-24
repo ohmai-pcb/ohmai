@@ -136,6 +136,27 @@ another user's settings. The plugin adds no credentials, MCP servers or hooks.
   **not** uninstall KiCad/Freerouting or delete user projects. Remove external
   tools separately only with the owner's agreement.
 
+## Upgrading OhmAI
+
+After installing a newer OhmAI, refresh the pinned tools before continuing a project:
+
+```sh
+python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.3.1#subdirectory=cli'
+ohmai setup
+ohmai doctor
+# In an existing project:
+ohmai lock
+```
+
+`ohmai setup` installs this release's `pinned-tools.yaml` versions (Freerouting, JDK, KiCad, easyeda2kicad).
+`ohmai doctor` fails if an installed tool differs from that pin. `ohmai check toolchain` and `ohmai lock`
+also compare those four tools with the release pin, including a stale entry in `toolchain.lock.yaml`.
+`ohmai layout autoroute` refuses a Freerouting jar or Java runtime that is not the pin, including when
+`OHMAI_FREEROUTING_JAR`, `FREEROUTING_JAR`, or `FREEROUTING_JAVA` points at an older tool.
+A tool that is not installed and not locked is not a failure. `OHMAI_ALLOW_UNPINNED=1` (or
+`toolchain.allow_unpinned: true`) turns a pin mismatch into a warning; do not use it to work around a crash
+without asking the owner.
+
 ## Pinned tool versions per release
 
 `pinned-tools.yaml` (shipped with the CLI package) is the source of truth for the
