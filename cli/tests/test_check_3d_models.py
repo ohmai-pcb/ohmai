@@ -229,11 +229,13 @@ def test_is_official_kicad_model_rejects_custom_stepup(tmp_path):
 
 def test_missing_dependency_returns_skip(mproj, monkeypatch):
     import builtins
+    import sys
 
+    monkeypatch.delitem(sys.modules, "ohmai.layout.escapeplan", raising=False)
     real_import = builtins.__import__
 
     def fake_import(name, *args, **kwargs):
-        if name == "numpy" or name.startswith("ohmai.layout.escapeplan"):
+        if name == "numpy" or name == "ohmai.layout.escapeplan" or (name == "ohmai.layout" and args and len(args) >= 3 and args[2] and "escapeplan" in args[2]):
             raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
         return real_import(name, *args, **kwargs)
 
