@@ -364,7 +364,6 @@ def run_all(work: Path, names: list[str] | None = None) -> list[Outcome]:
 # have a case or an entry here).
 NOT_COVERED = {
     "creepage": "reports PASS or SKIP from the presence of clearance rules in .kicad_dru; it never fails by itself",
-    "layer-rules": "reports WARN (not FAIL) for copper on a forbidden layer unless checks.layer_rules.severity is fail",
 }
 
 

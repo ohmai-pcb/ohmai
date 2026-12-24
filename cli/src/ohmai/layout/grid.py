@@ -194,14 +194,17 @@ def astar_bidir(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: 
             budget.searches += 1
         return [next(iter(hit))]
 
-    def search(src, dst_cent):
-        cy, cx = dst_cent
+    def search(src, dst):
+        ys = [p[1] for p in dst]
+        xs = [p[2] for p in dst]
+        cy, cx = sum(ys) / len(ys), sum(xs) / len(xs)
+        spread = (max(max(ys) - min(ys), max(xs) - min(xs)) * res) if len(dst) > 1 else 0.0
         hmin = min([float(v) for v in cost_mult.values()] or [1.0])
         hmin = max(0.0, min(hmin, 1.0)) if hmin < 1.0 else 1.0
 
         def hh(y, x):
             dy, dx = abs(y - cy), abs(x - cx)
-            return max(0.0, (max(dx, dy) + 0.414 * min(dx, dy)) * res * 0.9) * hmin
+            return max(0.0, (max(dx, dy) + 0.414 * min(dx, dy)) * res * 0.9 - spread) * hmin
 
         best, parent, pq = {}, {}, []
         for s in src:
@@ -209,12 +212,8 @@ def astar_bidir(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: 
             heapq.heappush(pq, (hh(s[1], s[2]), -0.0, s, None))
         return best, parent, pq, hh
 
-    gy = sum(g[1] for g in goals) / len(goals)
-    gx = sum(g[2] for g in goals) / len(goals)
-    sy = sum(s[1] for s in starts) / len(starts)
-    sx = sum(s[2] for s in starts) / len(starts)
-    f_best, f_parent, f_pq, f_hh = search(starts, (gy, gx))
-    b_best, b_parent, b_pq, b_hh = search(goals, (sy, sx))
+    f_best, f_parent, f_pq, f_hh = search(starts, goals)
+    b_best, b_parent, b_pq, b_hh = search(goals, starts)
     ny, nx = viaok.shape
     if budget is not None:
         if budget.reason:
@@ -263,6 +262,15 @@ def astar_bidir(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: 
             path.append(parent[path[-1]])
         return list(reversed(path)) if start_side else path
 
+    def seam_vias_ok(path) -> bool:
+        vias = [(b[1], b[2]) for a, b in zip(path, path[1:], strict=False) if a[0] != b[0]]
+        for i, (y0, x0) in enumerate(vias):
+            for y1, x1 in vias[i + 1:]:
+                if math.hypot(y1 - y0, x1 - x0) < pitch_cells:
+                    return False
+        return True
+
+    seam_rejected = False
     while f_pq or b_pq:
         if budget is not None and (budget.expanded >= budget.max_expand or
                                    (n & 255) == 0 and time.monotonic() >= budget.deadline):
@@ -272,17 +280,26 @@ def astar_bidir(free: dict, viaok, starts, goals, layers, cost_mult: dict, res: 
         if use_fwd:
             met, ok = step(f_best, f_parent, f_pq, f_hh)
             if met is not None and met in b_parent:
-                return chain(f_parent, met, True) + chain(b_parent, met, False)[1:]
+                cand = chain(f_parent, met, True) + chain(b_parent, met, False)[1:]
+                if seam_vias_ok(cand):
+                    return cand
+                seam_rejected = True
             if not ok and n > max_expand:
                 return None
         else:
             met, ok = step(b_best, b_parent, b_pq, b_hh)
             if met is not None and met in f_parent:
-                return chain(f_parent, met, True) + chain(b_parent, met, False)[1:]
+                cand = chain(f_parent, met, True) + chain(b_parent, met, False)[1:]
+                if seam_vias_ok(cand):
+                    return cand
+                seam_rejected = True
             if not ok and n > max_expand:
                 return None
         if not f_pq and not b_pq:
             break
+    if seam_rejected:
+        return astar(free, viaok, starts, goals, layers, cost_mult, res, via_cost, pitch_cells,
+                     pen=pen, vpen=vpen, max_expand=max_expand, budget=budget)
     return None
 
 

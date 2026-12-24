@@ -200,25 +200,110 @@ def test_layer_rules_invalid_rejected(proj, rule):
 
 
 def test_layer_rule_forbid_blocks_and_cost_penalises():
-    import numpy as np
+    from ohmai.layout import grid as G
+    from ohmai.layout import layers as L
 
-    from ohmai.layout import layerrules
-
-    class G:
-        x0 = y0 = 0.0
-        res = 1.0
-        nx = ny = 10
-
-    cfg = {"handroute": {"layer_rules": [
+    g = G.Grid(0.0, 0.0, 10, 10, 1.0)
+    cfg = {"handroute": {"pour_area_cost": 0, "layer_rules": [
         {"layers": ["In2.Cu"], "box": [2, 2, 5, 5], "forbid": True},
         {"layers": ["B.Cu"], "cost": 3, "nets": "^SIG"}]}}
-    layers = ["F.Cu", "In2.Cu", "B.Cu"]
-    free = {i: np.ones((10, 10), dtype=bool) for i in range(3)}
-    pen = layerrules.apply_to_search(cfg, None, "SIG1", layers, G(), free, np)
-    assert not free[1][3, 3] and free[1][8, 8] and free[0].all()
+    ls = ["F.Cu", "In2.Cu", "B.Cu"]
+    obs = L.rule_obstacles(cfg, None, "SIG1", ls, g)
+    assert len(obs) == 1 and obs[0].masks[0][0] == 1
+    pen = L.rule_penalty(cfg, None, "SIG1", ls, g)
     assert pen is not None and pen[2][0, 0] > 0 and pen[0][0, 0] == 0
-    free = {i: np.ones((10, 10), dtype=bool) for i in range(3)}
-    assert layerrules.apply_to_search(cfg, None, "OTHER", layers, G(), free, np) is None
+    assert L.rule_penalty(cfg, None, "OTHER", ls, g) is None
+
+
+def test_layer_rules_cost_below_one_and_pour_area_cost_rejected(proj):
+    from ohmai.layout import config as lcfg
+
+    _layout(proj, [{"layers": ["In2.Cu"], "cost": 0.5}])
+    with pytest.raises(lcfg.ConfigError):
+        lcfg.load(proj)
+
+    (proj.pcb.parent / "layout.yaml").write_text(yaml.safe_dump({"handroute": {"pour_area_cost": 0.5}}))
+    with pytest.raises(lcfg.ConfigError):
+        lcfg.load(proj)
+
+
+def test_layer_rules_segment_clipping_and_empty_footprint():
+    from types import SimpleNamespace
+
+    from ohmai.layout import layers as L
+
+    board = SimpleNamespace(
+        footprints={"H1": SimpleNamespace(courtyard=None, pads=[], x=5.0, y=5.0)},
+        segments=[
+            # Diagonal whose bbox overlaps [2,2,4,4] but segment misses it completely:
+            SimpleNamespace(x0=0.0, y0=3.5, x1=3.5, y1=7.0, layer="In2.Cu", net="SIG1"),
+            # Horizontal 10 mm segment crossing only 2 mm of [2,2,4,4]:
+            SimpleNamespace(x0=0.0, y0=3.0, x1=10.0, y1=3.0, layer="In2.Cu", net="SIG2"),
+        ],
+    )
+    cfg = {"handroute": {"layer_rules": [
+        {"name": "box-rule", "layers": ["In2.Cu"], "box": [2, 2, 4, 4], "forbid": True},
+        {"name": "empty-fp", "layers": ["In2.Cu"], "ref": "H1", "margin": 1.0, "forbid": True},
+    ]}}
+    assert L.rule_box(cfg["handroute"]["layer_rules"][1], board) == (4.0, 4.0, 6.0, 6.0)
+    viol = L.violations(cfg, board)
+    assert viol == [{"rule": "box-rule", "layer": "In2.Cu", "net": "SIG2", "mm": 2.0}]
+
+
+def test_scoped_layer_rule_preserves_pour_area_cost_and_split_planes():
+    from types import SimpleNamespace
+
+    from ohmai.layout import layers as L
+
+    board = SimpleNamespace(
+        zones=[SimpleNamespace(net="V3V3", layer="In2.Cu", polygon=[(0, 0), (10, 0), (10, 10), (0, 10)])],
+        segments=[
+            SimpleNamespace(x0=0.0, y0=0.0, x1=5.0, y1=0.0, layer="In1.Cu", net="V3V3"),
+            SimpleNamespace(x0=0.0, y0=1.0, x1=5.0, y1=1.0, layer="In1.Cu", net="V5V"),
+            SimpleNamespace(x0=0.0, y0=2.0, x1=5.0, y1=2.0, layer="In1.Cu", net="SIG"),
+        ],
+    )
+    cfg = {
+        "planes": {"V3V3": "In1.Cu", "V5V": "In1.Cu"},
+        "handroute": {
+            "pour_area_cost": 8.0,
+            "layer_rules": [{"layers": ["In2.Cu"], "box": [0, 0, 2, 2], "forbid": True}],
+        },
+    }
+    # Split planes: neither V3V3 nor V5V is flagged, only SIG; neither plane net is banned from In1.Cu
+    assert L.plane_signal_copper(cfg, board) == {"In1.Cu": {"SIG": 5.0}}
+    assert "In1.Cu" not in L.plane_forbidden_layers(cfg, "V3V3")
+    assert "In1.Cu" not in L.plane_forbidden_layers(cfg, "V5V")
+    assert "In1.Cu" in L.plane_forbidden_layers(cfg, "SIG")
+    # Scoped box layer_rule on In2.Cu must NOT disable pour_area_cost on In2.Cu
+    assert len(L.pour_areas(cfg, board, "SIG", ["F.Cu", "In2.Cu", "B.Cu"])) == 1
+
+
+def test_astar_bidir_seam_via_pitch_and_spread():
+    import numpy as np
+
+    from ohmai.layout import grid as G
+
+    # 25x25 grid (625 >= 400 so astar_bidir runs, not the tiny fallback).
+    # Force layer changes near the middle: layer 0 blocked at x=12, layer 1 blocked at x=10 and x=14.
+    # With pitch_cells=5.0, vias at x=11 and x=13 (distance 2 < 5) across the seam are illegal;
+    # the path must place vias >= 5 cells apart.
+    ny, nx = 25, 25
+    f0 = np.ones((ny, nx), dtype=bool)
+    f1 = np.ones((ny, nx), dtype=bool)
+    f0[:, 12] = False          # must be on layer 1 to cross x=12
+    f1[:, 9] = False           # cannot cross x=9 on layer 1
+    f1[:, 15] = False          # cannot cross x=15 on layer 1
+    viaok = np.ones((ny, nx), dtype=bool)
+    starts = {(0, 12, 2), (0, 2, 2)}   # spread > 0 across start/goal sets
+    goals = {(0, 12, 22), (0, 22, 22)}
+    path = G.astar_bidir({0: f0, 1: f1}, viaok, starts, goals, [0, 1], {0: 1.0, 1: 1.0}, 1.0, 0.5, 5.0)
+    assert path is not None
+    vias = [(b[1], b[2]) for a, b in zip(path, path[1:], strict=False) if a[0] != b[0]]
+    assert len(vias) >= 2
+    for i, (y0, x0) in enumerate(vias):
+        for y1, x1 in vias[i + 1:]:
+            assert ((y1 - y0) ** 2 + (x1 - x0) ** 2) ** 0.5 >= 5.0 - 1e-6
 
 
 # ---- 6: toolchain helper range, jlcparts warning, creepage ----

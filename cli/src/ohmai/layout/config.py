@@ -171,8 +171,8 @@ def _check_autonomy(band: dict) -> None:
 def _check_budgets(cfg: dict) -> None:
     hr, rr = cfg["handroute"], cfg["reroute"]
     pac = hr.get("pour_area_cost")
-    if not (pac == "forbid" or (not isinstance(pac, bool) and isinstance(pac, (int, float)) and pac >= 0)):
-        raise ConfigError(f"layout.handroute.pour_area_cost: expected a number >= 0 or 'forbid', got {pac!r}")
+    if not (pac == "forbid" or (not isinstance(pac, bool) and isinstance(pac, (int, float)) and (pac == 0 or pac >= 1.0))):
+        raise ConfigError(f"layout.handroute.pour_area_cost: expected 0, a number >= 1.0, or 'forbid', got {pac!r}")
     for where, d, key in (("handroute", hr, "diagnose_seconds"), ("reroute", rr, "time_budget"),
                           ("reroute", rr, "max_expand"), ("reroute", rr, "search_expand")):
         v = d.get(key)
@@ -224,8 +224,8 @@ def _check_layer_rules(hr: dict) -> None:
             raise ConfigError(f"{where}.forbid: expected true or false")
         if forbid == ("cost" in r):
             raise ConfigError(f"{where}: set exactly one of forbid: true or cost: N")
-        if "cost" in r and (isinstance(r["cost"], bool) or not isinstance(r["cost"], (int, float)) or r["cost"] <= 0):
-            raise ConfigError(f"{where}.cost: expected a positive number")
+        if "cost" in r and (isinstance(r["cost"], bool) or not isinstance(r["cost"], (int, float)) or r["cost"] < 1.0):
+            raise ConfigError(f"{where}.cost: expected a number >= 1.0")
         nets = r.get("nets")
         if nets is not None and not (isinstance(nets, str) or (isinstance(nets, list) and all(isinstance(x, str) for x in nets))):
             raise ConfigError(f"{where}.nets: expected a regex or a list of regexes")
