@@ -1,0 +1,4 @@
+# FICTIONAL fixture board (ohmai.layout.fixture): layer_rules forbid box on B.Cu.
+handroute:
+  layer_rules:
+    - {name: "no B.Cu in keepout", layers: [B.Cu], box: [100, 100, 110, 110], forbid: true}

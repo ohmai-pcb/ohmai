@@ -565,13 +565,19 @@ def ensure_footprint_model(project: Project, mod_file: Path, lib: str, mpn: str 
     target: Path
     add_entry = False
     if paths:
-        kind, raw = classify_model_path(paths[0])
-        if kind == "official":
+        missing_target: Path | None = None
+        for p in paths:
+            kind, raw = classify_model_path(p)
+            if kind == "official":
+                return None
+            resolved = resolve_model_path(project, raw)
+            if resolved is not None and resolved.is_file():
+                return None
+            if resolved is not None and missing_target is None:
+                missing_target = resolved
+        if missing_target is None:
             return None
-        resolved = resolve_model_path(project, raw)
-        if resolved is None or resolved.is_file():
-            return None
-        target = resolved
+        target = missing_target
     else:
         target = shapes / f"{mod_file.stem}.step"
         add_entry = True
@@ -700,13 +706,17 @@ def _attribution_text(tag: str, rows: dict[str, str], generated: list[str]) -> s
 
 
 def _is_official_kicad_model(path: Path) -> bool:
-    """True when a STEP file carries the KiCad library header (official kicad-packages3D models name KiCad or the
-    kicad StepUp tool in their header comment). Generated dummy bodies are not official."""
+    """True when a STEP file carries an official kicad-packages3D header (kicad-packages3D URL/name or KiCad
+    CC-BY-SA-4.0 license header). Custom KiCad StepUp exports and generated dummy bodies are not official."""
     try:
         head = path.read_text(errors="ignore")[:4096]
     except OSError:
         return False
-    return "ISO-10303-21" in head and DUMMY_STEP_MARKER not in head and "kicad" in head.lower()
+    if "ISO-10303-21" not in head or DUMMY_STEP_MARKER in head:
+        return False
+    low = head.lower()
+    return ("kicad-packages3d" in low
+            or ("kicad" in low and ("cc-by-sa" in low or "creativecommons.org/licenses/by-sa" in low)))
 
 
 def _existing_official_models(lib_dir: Path, legacy: Path) -> dict[str, str]:
@@ -851,7 +861,7 @@ def sync_project_models(
     root = parse(pcb_text)
     ref_to_bom, constraints = _load_bom_and_constraints(project)
 
-    by_fp: dict[str, dict[str, Any]] = {}
+    by_fp: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
     missing_model_entry_refs: dict[str, str] = {}
 
     for fp in find(root, "footprint"):
@@ -864,17 +874,18 @@ def sync_project_models(
             elif len(prop) >= 3 and prop[1] == "Value":
                 val = prop[2]
 
-        models = find(fp, "model")
+        raw_paths = footprint_model_paths(fp)
         model_rel = None
         local_model = None
-        if models and len(models[0]) > 1:
-            kind, val_path = classify_model_path(str(models[0][1]))
-            if kind == "official":
+        for p in raw_paths:
+            kind, val_path = classify_model_path(p)
+            if kind == "official" and model_rel is None:
                 model_rel = val_path
-            else:
+            elif kind != "official" and local_model is None:
                 local_model = val_path
 
-        entry = by_fp.get(fp_id)
+        key = (fp_id, tuple(raw_paths))
+        entry = by_fp.get(key)
         if entry is None:
             xmin, xmax, ymin, ymax, bbox_layer = footprint_bbox_xy(fp)
             entry = {
@@ -894,7 +905,7 @@ def sync_project_models(
                 },
                 "fp_node": fp,
             }
-            by_fp[fp_id] = entry
+            by_fp[key] = entry
         entry["refs"].append(ref)
 
     # project-library footprints that point at an official model: fetch it too, so the library footprint can be
@@ -907,19 +918,21 @@ def sync_project_models(
         paths = footprint_model_paths(node)
         if not paths:
             continue
-        kind, rel = classify_model_path(paths[0])
-        if kind != "official":
+        official_rels = [val_path for p in paths for kind, val_path in (classify_model_path(p),) if kind == "official"]
+        if not official_rels:
             continue
         fp_id = f"{lib}:{mod.stem}"
-        if fp_id in by_fp:
-            continue
-        xmin, xmax, ymin, ymax, bbox_layer = footprint_bbox_xy(node)
-        by_fp[fp_id] = {"footprint": fp_id, "refs": [f"lib:{mod.stem}"], "value_sample": mod.stem,
+        for rel in official_rels:
+            key = (fp_id, (rel,))
+            if any(k[0] == fp_id and info.get("referenced_model") == rel for k, info in by_fp.items()):
+                continue
+            xmin, xmax, ymin, ymax, bbox_layer = footprint_bbox_xy(node)
+            by_fp[key] = {"footprint": fp_id, "refs": [f"lib:{mod.stem}"], "value_sample": mod.stem,
                        "referenced_model": rel, "local_model": None, "library_only": True,
                        "bbox_kicad_mm": {"xmin": round(xmin, 3), "xmax": round(xmax, 3), "ymin": round(ymin, 3),
                                          "ymax": round(ymax, 3), "dx": round(xmax - xmin, 3),
                                          "dy": round(ymax - ymin, 3), "layer": bbox_layer},
-                       "fp_node": node}
+                           "fp_node": node}
 
     fetched_official: list[dict[str, Any]] = []
     flagged_missing: list[dict[str, Any]] = []
@@ -928,7 +941,8 @@ def sync_project_models(
     substituted: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
 
-    for fp_id, info in sorted(by_fp.items()):
+    for (_fp_key, info) in sorted(by_fp.items()):
+        fp_id = info["footprint"]
         refs = sorted(info["refs"], key=lambda r: (re.sub(r"\d+", "", r), int(re.findall(r"\d+", r)[0]) if re.findall(r"\d+", r) else 0))
         first_ref = refs[0]
         model_rel = info["referenced_model"]

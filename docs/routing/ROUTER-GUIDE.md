@@ -17,7 +17,7 @@ SAFETY or other custom `.kicad_dru` rules, keepouts, and neck-sensitive
 connections, or whenever an explicit width floor and legal pad-core contacts
 matter.
 
-Use **`ohmai layout autoroute`** (Freerouting 2.5.0, staged) only for
+Use **`ohmai layout autoroute`** (Freerouting 2.6.0, staged) only for
 low-risk signal nets in regions that do not depend on custom rules, and only
 when an explicitly scoped signal-only DSN is enough. Route critical and power
 nets with handroute first. Never lower manufacturing minima.
@@ -76,7 +76,7 @@ of one island as proof that the input board is already closed.
 
 ## How to run Freerouting
 
-This release pins Freerouting **2.5.0** (the jar, with JDK 25) in
+This release pins Freerouting **2.6.0** (the jar, with JDK 25) in
 `pinned-tools.yaml`. `ohmai setup` fetches that jar and verifies its sha256;
 `ohmai doctor` FAILs on a different version unless `OHMAI_ALLOW_UNPINNED=1`.
 Use the jar with JDK 25, not the GraalVM `freerouting-cli`. The Java binary
@@ -120,7 +120,7 @@ Handroute’s native gate also refuses new sub-floor contacts and an increased
 KiCad unconnected count on any net, including non-target nets. Full before
 and after DRC JSON is kept under `work_dir/handroute-verification/`.
 
-## Known Freerouting 2.5.0 behaviour
+## Known Freerouting 2.6.0 behaviour
 
 Facts from this repository (CHANGELOG, LAYOUT.md, git history, and the
 evidence log). Do not treat this list as a complete upstream bug catalogue.

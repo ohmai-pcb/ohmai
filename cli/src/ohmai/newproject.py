@@ -97,7 +97,17 @@ def create(dest: Path, idea: str, name: str | None = None, git: bool = True, ano
         subprocess.run(["git", "-C", str(dest), *ident, "commit", "-q", "-m",
                         f"Create {name} from OhmAI {__version__} template", "-m", f"{tr.KEY}: {trailer}"],
                        check=True)
-        log.append(f"git: commit-msg hook {tr.install_hook(dest)} (commits need an {tr.KEY} trailer)")
+        try:
+            hook = tr.install_hook(dest)
+            why = tr.hooks_path_unusable(dest)
+            if why:
+                log.append(f"git: warning: {why}; hook files written to {hook}, but git will not run them "
+                           f"until core.hooksPath is unset or points at a hooks directory")
+            else:
+                log.append(f"git: commit-msg hook {hook} (commits need an {tr.KEY} trailer)")
+        except OSError as e:
+            log.append(f"git: warning: commit-msg hook not installed ({e}); project creation continues. "
+                       f"Run `ohmai hooks install` when the hooks directory can be written")
         _git(dest, "checkout", "-q", "-b", "phase/requirements")
         log.append("git: initial commit on main; now on branch phase/requirements")
     return log

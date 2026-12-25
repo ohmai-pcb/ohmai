@@ -97,7 +97,7 @@ def test_doctor_requires_working_kicad9(tmp_path, monkeypatch, found, version, s
     monkeypatch.setattr(kicad, "kicad_cli", lambda: found)
     monkeypatch.setattr(kicad, "version", lambda: version)
     # Isolate the kicad-cli item from other pins on this machine.
-    monkeypatch.setattr(pins, "detect_freerouting", lambda pin=None: ("2.5.0", None, None))
+    monkeypatch.setattr(pins, "detect_freerouting", lambda pin=None: ("2.6.0", None, None))
     monkeypatch.setattr(pins, "detect_jdk", lambda: ("25.0.4.1", "java"))
     monkeypatch.setattr(pins, "detect_easyeda", lambda: ("1.0.1", "easyeda2kicad"))
     monkeypatch.chdir(tmp_path)

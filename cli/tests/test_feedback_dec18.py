@@ -200,25 +200,110 @@ def test_layer_rules_invalid_rejected(proj, rule):
 
 
 def test_layer_rule_forbid_blocks_and_cost_penalises():
-    import numpy as np
+    from ohmai.layout import grid as G
+    from ohmai.layout import layers as L
 
-    from ohmai.layout import layerrules
-
-    class G:
-        x0 = y0 = 0.0
-        res = 1.0
-        nx = ny = 10
-
-    cfg = {"handroute": {"layer_rules": [
+    g = G.Grid(0.0, 0.0, 10, 10, 1.0)
+    cfg = {"handroute": {"pour_area_cost": 0, "layer_rules": [
         {"layers": ["In2.Cu"], "box": [2, 2, 5, 5], "forbid": True},
         {"layers": ["B.Cu"], "cost": 3, "nets": "^SIG"}]}}
-    layers = ["F.Cu", "In2.Cu", "B.Cu"]
-    free = {i: np.ones((10, 10), dtype=bool) for i in range(3)}
-    pen = layerrules.apply_to_search(cfg, None, "SIG1", layers, G(), free, np)
-    assert not free[1][3, 3] and free[1][8, 8] and free[0].all()
+    ls = ["F.Cu", "In2.Cu", "B.Cu"]
+    obs = L.rule_obstacles(cfg, None, "SIG1", ls, g)
+    assert len(obs) == 1 and obs[0].masks[0][0] == 1
+    pen = L.rule_penalty(cfg, None, "SIG1", ls, g)
     assert pen is not None and pen[2][0, 0] > 0 and pen[0][0, 0] == 0
-    free = {i: np.ones((10, 10), dtype=bool) for i in range(3)}
-    assert layerrules.apply_to_search(cfg, None, "OTHER", layers, G(), free, np) is None
+    assert L.rule_penalty(cfg, None, "OTHER", ls, g) is None
+
+
+def test_layer_rules_cost_below_one_and_pour_area_cost_rejected(proj):
+    from ohmai.layout import config as lcfg
+
+    _layout(proj, [{"layers": ["In2.Cu"], "cost": 0.5}])
+    with pytest.raises(lcfg.ConfigError):
+        lcfg.load(proj)
+
+    (proj.pcb.parent / "layout.yaml").write_text(yaml.safe_dump({"handroute": {"pour_area_cost": 0.5}}))
+    with pytest.raises(lcfg.ConfigError):
+        lcfg.load(proj)
+
+
+def test_layer_rules_segment_clipping_and_empty_footprint():
+    from types import SimpleNamespace
+
+    from ohmai.layout import layers as L
+
+    board = SimpleNamespace(
+        footprints={"H1": SimpleNamespace(courtyard=None, pads=[], x=5.0, y=5.0)},
+        segments=[
+            # Diagonal whose bbox overlaps [2,2,4,4] but segment misses it completely:
+            SimpleNamespace(x0=0.0, y0=3.5, x1=3.5, y1=7.0, layer="In2.Cu", net="SIG1"),
+            # Horizontal 10 mm segment crossing only 2 mm of [2,2,4,4]:
+            SimpleNamespace(x0=0.0, y0=3.0, x1=10.0, y1=3.0, layer="In2.Cu", net="SIG2"),
+        ],
+    )
+    cfg = {"handroute": {"layer_rules": [
+        {"name": "box-rule", "layers": ["In2.Cu"], "box": [2, 2, 4, 4], "forbid": True},
+        {"name": "empty-fp", "layers": ["In2.Cu"], "ref": "H1", "margin": 1.0, "forbid": True},
+    ]}}
+    assert L.rule_box(cfg["handroute"]["layer_rules"][1], board) == (4.0, 4.0, 6.0, 6.0)
+    viol = L.violations(cfg, board)
+    assert viol == [{"rule": "box-rule", "layer": "In2.Cu", "net": "SIG2", "mm": 2.0}]
+
+
+def test_scoped_layer_rule_preserves_pour_area_cost_and_split_planes():
+    from types import SimpleNamespace
+
+    from ohmai.layout import layers as L
+
+    board = SimpleNamespace(
+        zones=[SimpleNamespace(net="V3V3", layer="In2.Cu", polygon=[(0, 0), (10, 0), (10, 10), (0, 10)])],
+        segments=[
+            SimpleNamespace(x0=0.0, y0=0.0, x1=5.0, y1=0.0, layer="In1.Cu", net="V3V3"),
+            SimpleNamespace(x0=0.0, y0=1.0, x1=5.0, y1=1.0, layer="In1.Cu", net="V5V"),
+            SimpleNamespace(x0=0.0, y0=2.0, x1=5.0, y1=2.0, layer="In1.Cu", net="SIG"),
+        ],
+    )
+    cfg = {
+        "planes": {"V3V3": "In1.Cu", "V5V": "In1.Cu"},
+        "handroute": {
+            "pour_area_cost": 8.0,
+            "layer_rules": [{"layers": ["In2.Cu"], "box": [0, 0, 2, 2], "forbid": True}],
+        },
+    }
+    # Split planes: neither V3V3 nor V5V is flagged, only SIG; neither plane net is banned from In1.Cu
+    assert L.plane_signal_copper(cfg, board) == {"In1.Cu": {"SIG": 5.0}}
+    assert "In1.Cu" not in L.plane_forbidden_layers(cfg, "V3V3")
+    assert "In1.Cu" not in L.plane_forbidden_layers(cfg, "V5V")
+    assert "In1.Cu" in L.plane_forbidden_layers(cfg, "SIG")
+    # Scoped box layer_rule on In2.Cu must NOT disable pour_area_cost on In2.Cu
+    assert len(L.pour_areas(cfg, board, "SIG", ["F.Cu", "In2.Cu", "B.Cu"])) == 1
+
+
+def test_astar_bidir_seam_via_pitch_and_spread():
+    import numpy as np
+
+    from ohmai.layout import grid as G
+
+    # 25x25 grid (625 >= 400 so astar_bidir runs, not the tiny fallback).
+    # Force layer changes near the middle: layer 0 blocked at x=12, layer 1 blocked at x=10 and x=14.
+    # With pitch_cells=5.0, vias at x=11 and x=13 (distance 2 < 5) across the seam are illegal;
+    # the path must place vias >= 5 cells apart.
+    ny, nx = 25, 25
+    f0 = np.ones((ny, nx), dtype=bool)
+    f1 = np.ones((ny, nx), dtype=bool)
+    f0[:, 12] = False          # must be on layer 1 to cross x=12
+    f1[:, 9] = False           # cannot cross x=9 on layer 1
+    f1[:, 15] = False          # cannot cross x=15 on layer 1
+    viaok = np.ones((ny, nx), dtype=bool)
+    starts = {(0, 12, 2), (0, 2, 2)}   # spread > 0 across start/goal sets
+    goals = {(0, 12, 22), (0, 22, 22)}
+    path = G.astar_bidir({0: f0, 1: f1}, viaok, starts, goals, [0, 1], {0: 1.0, 1: 1.0}, 1.0, 0.5, 5.0)
+    assert path is not None
+    vias = [(b[1], b[2]) for a, b in zip(path, path[1:], strict=False) if a[0] != b[0]]
+    assert len(vias) >= 2
+    for i, (y0, x0) in enumerate(vias):
+        for y1, x1 in vias[i + 1:]:
+            assert ((y1 - y0) ** 2 + (x1 - x0) ** 2) ** 0.5 >= 5.0 - 1e-6
 
 
 # ---- 6: toolchain helper range, jlcparts warning, creepage ----
@@ -227,6 +312,7 @@ def test_newer_ohmai_accepted_for_old_series_range():
     from ohmai.toolchain import _newer_ohmai
 
     assert _newer_ohmai("0.2.0", "==0.1.x")
+    assert not _newer_ohmai("1.0.0", "==0.3.x")   # major version bump must still warn
     assert not _newer_ohmai("0.1.3", "==0.1.x")
     assert not _newer_ohmai("0.0.9", "==0.1.x")
     assert not _newer_ohmai("0.2.0", ">=0.3")
@@ -236,16 +322,27 @@ def test_jlcparts_db_mismatch_is_warning():
     from ohmai.toolchain import verify_entry
 
     st, msg = verify_entry("jlcparts", {"tier": 1, "version": "db-2026-10-31"}, {"version": "db-2026-12-13"})
-    assert st == "WARN" and "differs from the locked" in msg and "ohmai upgrade jlcparts" in msg
+    assert st == "WARN" and "installed database" in msg and "differs from the locked" in msg and "ohmai upgrade jlcparts" in msg
+    # Same db date with refreshed sha256 also warns consistently
+    st_h, msg_h = verify_entry("jlcparts", {"tier": 1, "version": "db-2026-10-31", "sha256": "aaa", "hash_scope": "portable"},
+                               {"version": "db-2026-10-31", "sha256": "bbb", "hash_scope": "portable"})
+    assert st_h == "WARN" and "different content hash" in msg_h
+    # Pip package mismatch is FAIL (tier 1 exact) and does not say "installed database"
+    st_p, msg_p = verify_entry("jlcparts", {"tier": 1, "version": "1.2.0"}, {"version": "1.3.0"})
+    assert st_p == "FAIL" and "installed database" not in msg_p
 
 
-def test_creepage_pass_with_dru_rules_and_skip_without(proj):
-    from ohmai.checks import PASS, SKIP, run
+def test_creepage_pass_with_safety_dru_and_todo_otherwise(proj):
+    from ohmai.checks import PASS, TODO, run
 
-    assert run(proj, "creepage", {}).status == SKIP
+    assert run(proj, "creepage", {}).status == TODO
+    # Generic non-safety clearance rule must NOT satisfy creepage
+    (proj.pcb.parent / "x.kicad_dru").write_text('(version 1)\n(rule "mfg" (constraint clearance (min 0.15mm)))\n')
+    assert run(proj, "creepage", {}).status == TODO
+    # Explicit safety/creepage-named rule passes
     (proj.pcb.parent / "x.kicad_dru").write_text('(version 1)\n(rule "SAFETY" (constraint clearance (min 0.5mm)))\n')
     r = run(proj, "creepage", {})
-    assert r.status == PASS and "1 clearance" in r.summary
+    assert r.status == PASS and "1 safety/creepage" in r.summary
 
 
 # ---- 7: netlist cache invalidated by any sheet ----
@@ -323,3 +420,66 @@ def test_generated_symbols_not_duplicated():
     new = ROOT_NEW.replace("\t(sheet (at 1 1)", '\t(symbol (lib_id "Device:R") (property "Reference" "R1"))\n\t(sheet (at 1 1)')
     text, kept = preserve_unowned(old, new)
     assert kept == [] and text == new
+
+
+def test_schkeep_skips_power_flag_and_generated_symbols():
+    from ohmai.schkeep import preserve_unowned
+
+    old = (
+        '(kicad_sch\n\t(lib_symbols\n'
+        '\t\t(symbol "Mechanical:MountingHole" (property "Reference" "H"))\n'
+        '\t\t(symbol "power:GND" (property "Reference" "#PWR"))\n'
+        '\t\t(symbol "Device:R" (property "Reference" "R"))\n\t)\n'
+        '\t(symbol (lib_id "Mechanical:MountingHole") (property "Reference" "MH1"))\n'
+        '\t(symbol (lib_id "power:GND") (property "Reference" "#PWR01"))\n'
+        '\t(symbol (lib_id "power:PWR_FLAG") (property "Reference" "#FLG01"))\n'
+        '\t(symbol (lib_id "Device:R") (property "Reference" "R16") (property "ohmai_generated" "yes"))\n'
+        '\t(symbol (lib_id "Device:C") (property "Reference" "C31"))\n'
+        '\t(sheet_instances (path "/" (page "1")))\n)\n'
+    )
+    # Root mode (keep_unmarked=True): keeps MH1 and unmarked C31, skips #PWR01, #FLG01, and generated R16
+    text_root, kept_root = preserve_unowned(old, ROOT_NEW, keep_unmarked=True)
+    assert kept_root == ["MH1", "C31"]
+    assert "#PWR01" not in text_root and "#FLG01" not in text_root and '"R16"' not in text_root
+
+    # Sub-sheet mode (keep_unmarked=False): resurrects nothing unless explicitly listed in keep_refs
+    text_sub, kept_sub = preserve_unowned(old, ROOT_NEW, keep_unmarked=False)
+    assert kept_sub == [] and text_sub == ROOT_NEW
+
+    # Sub-sheet mode with explicit keep_refs keeps only listed hand-placed symbols (never #PWR/#FLG/generated)
+    text_exp, kept_exp = preserve_unowned(old, ROOT_NEW, keep_refs=["MH1", "R16", "#PWR01"], keep_unmarked=False)
+    assert kept_exp == ["MH1"]
+    assert '"MH1"' in text_exp and '"R16"' not in text_exp and "#PWR01" not in text_exp
+
+
+def test_check_ref_rejects_decision_when_decisions_md_missing(proj):
+    from ohmai.review import acceptance_evidence, check_ref
+
+    dec = proj.root / "docs" / "decisions.md"
+    if dec.exists():
+        dec.unlink()
+    err, kind = check_ref(proj, "D-001", anonymous=True)
+    assert err is not None and kind == "invalid" and "decisions.md" in err
+
+    # Unrelated repo files like README.md are NOT accepted as owner acceptance evidence
+    (proj.root / "README.md").write_text("# Demo\n")
+    ev = acceptance_evidence(proj, {"ref": "README.md", "reason": "see README.md"})
+    assert ev is not None
+
+
+def test_move_checks_catches_pairwise_collision_between_moved_parts(tmp_path):
+    from ohmai.layout import changes
+    from ohmai.layout import fixture as F
+
+    pcb = tmp_path / "b.kicad_pcb"
+    u1 = F.qfn("U1", 100, 100, nets={1: "A"}, per_side=1)
+    u2 = F.qfn("U2", 120, 100, nets={1: "B"}, per_side=1)
+    pcb.write_text(F.board([u1, u2], []))
+    cfg = {"autonomous_moves": {"passives_mm": 0.0, "ics_mm": 0.0, "passive_prefixes": ["R"], "ic_prefixes": ["U"]}}
+    ops = [
+        {"id": "m1", "op": "footprint.move", "ref": "U1", "to": [110.0, 100.0]},
+        {"id": "m2", "op": "footprint.move", "ref": "U2", "to": [110.5, 100.0]},
+    ]
+    rows, errs = changes.move_checks(cfg, pcb, ops)
+    assert errs and any("both moved" in e for e in errs)
+    assert any(r["new_courtyard_overlaps"] for r in rows)

@@ -40,7 +40,7 @@ escape-room rules with the part moved; `--ignore` leaves out parts you are about
 
 ## Sub-second placement check (`ohmai check placement`) & pre-review `layout_checklist`
 
-`ohmai check placement` (also run as part of `ohmai check layout` and enforced before `ohmai review start layout`)
+`ohmai check placement` (a standalone check, enforced before `ohmai review start layout`; it is not part of `ohmai check layout`)
 evaluates `critical_loops:`, `keepouts:`, `layout_checklist:`, and `pour:` directly against `.kicad_pcb` in `< 1 s`:
 
 - **`critical_loops`**: Checks maximum edge-to-edge pad distance (`max_mm`) and optional `same_layer: true` between pin/pad
@@ -233,22 +233,11 @@ The candidate search models what a board designer does by hand:
   pad shapes.
 
 Routing layers and layer rules. With no explicit `signal_layers`, handroute and why-blocked use
-every copper layer on the board (F, In1..InN, B). Inner layers cost the same as outer ones
-(`handroute.inner.cost`, default 1.0; `layer_cost: {In2.Cu: 3}` overrides one layer). Plane
-layers (`planes`) still allow only short runs (`inner.max_run`); a path that breaks this is
-re-planned without them. Project restrictions go in `handroute.layer_rules`:
-
-```yaml
-handroute:
-  pour_vias: true            # a foreign filled pour does not block via sites (tracks still do)
-  layer_rules:
-    - {name: "no In2 under the buck", layers: [In2.Cu], ref: L1, margin: 2.0, forbid: true}
-    - {name: "avoid In1 near the charger", layers: [In1.Cu], box: [80, 60, 95, 75], cost: 4}
-    - {name: "SIG stays on top", layers: [B.Cu], nets: "^SIG$", forbid: true}
-```
-
-Each rule sets exactly one of `forbid: true` (cells blocked) or `cost: N` (a per-cell penalty).
-The area is `box`, a part's courtyard plus `margin`, or the whole board, and `nets` is a regex.
+every copper layer on the board (F, In1..InN, B). Outer layers cost 1.0 and inner signal layers
+default to `handroute.inner.cost` (3.0, so outer layers are tried first; `layer_cost: {In2.Cu: 3}`
+overrides one layer; `handroute.pour_vias: true` lets vias through foreign pours). Plane layers
+(`planes`) are reserved for their own net(s). Project layer restrictions go in
+`handroute.layer_rules` (see [Layer rules](#layer-rules-handroutelayer_rules) below).
 
 ### Regional rip-up (`ohmai layout reroute-region`)
 
@@ -415,7 +404,7 @@ the authority for the written board's connectivity.
 The island model matches KiCad connectivity on the stored fill: pads of the same footprint
 that touch through a custom pad's primitives (an exposed pad joined to drain legs) are one
 island, and vias and through-hole pads reach filled pours on every copper layer, including
-inner planes that are not routing layers. On the stereo reference board every net's
+inner planes that are not routing layers. On a multi-layer reference board every net's
 `initial_islands` equals a KiCad union-find count after refill. The count uses the fill stored
 in the board; refill first if the pours are stale.
 
@@ -704,7 +693,7 @@ power layer gets a board-boundary plane on a pinless, reserved-name net
 (`__ohmai_reserved_layer_<layer>`). These are DSN-only reservations, **not new
 physical PCB copper**, and must never be imported as zones. Plane declarations
 and their pinless net definitions survive scoped net selection. This makes
-Freerouting 2.5.0 honour the layer's power role and still permits through-vias
+Freerouting 2.6.0 honours the layer's power role and still permits through-vias
 and antipads. A power type alone is insufficient: Freerouting treats it as
 signal when no plane exists. Full-layer `keepout` **and `wire_keepout`** were
 rejected by the forced F.Cu/B.Cu via control: both prevent through-via routing. Plane net copper already on

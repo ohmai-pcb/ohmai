@@ -13,8 +13,12 @@ from ohmai.project import Project
 @register("plane-layers", "Signal copper on a declared plane layer (layout.yaml planes:, e.g. GND=In1.Cu) with "
                           "per-net mm; WARN by default, FAIL with ohmai.yaml checks.plane_layers.severity: fail")
 def plane_layers(project: Project, opts: dict) -> Result:
-    from ohmai.layout import config as lcfg
-    from ohmai.layout import layers, placement
+    try:
+        from ohmai.layout import config as lcfg
+        from ohmai.layout import layers, placement
+    except ImportError as e:
+        pkg = getattr(e, "name", None) or str(e)
+        return Result("plane-layers", SKIP, f"missing Python dependency '{pkg}': reinstall with `pip install ohmai`")
 
     name = "plane-layers"
     try:

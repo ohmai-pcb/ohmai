@@ -9,13 +9,13 @@ schema: ohmai-pinned-tools/v1
 
 tools:
   freerouting:
-    version: "2.5.0"
+    version: "2.6.0"
     # Official GitHub release jar (use this, not the GraalVM native CLI — see docs/routing).
-    url: https://github.com/freerouting/freerouting/releases/download/v2.5.0/freerouting-2.5.0.jar
-    sha256: f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7
-    filename: freerouting-2.5.0.jar
+    url: https://github.com/freerouting/freerouting/releases/download/v2.6.0/freerouting-2.6.0.jar
+    sha256: a2929fe37767a71d119f52ac99a1615a9aa2b0538742fa514ddafd72a7785729
+    filename: freerouting-2.6.0.jar
   jdk:
-    # Major only: Freerouting 2.5.0 needs Java 25; patch builds (e.g. 25.0.4.1) are accepted.
+    # Major only: Freerouting 2.6.0 needs Java 25; patch builds (e.g. 25.0.4.1) are accepted.
     # Not fetched by setup — install a JDK 25 (auto-discovered under ~/.local/share/jdk25,
     # the ohmai cache, or OHMAI_JDK_ROOT) and set FREEROUTING_JAVA if `java` is not on PATH.
     version: "25"

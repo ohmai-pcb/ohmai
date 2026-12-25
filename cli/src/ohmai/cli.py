@@ -508,7 +508,7 @@ def cmd_review(a) -> int:
 
     p = _project()
     if a.action == "start":
-        path = start(p, a.phase)
+        path = start(p, a.phase, force_with_findings=bool(getattr(a, "force_with_findings", False)))
         print(f"Wrote {path.relative_to(p.root)} (and resolutions.md if missing).")
         pk = p.root / "out" / "review-pack" / phase_id(a.phase)
         print(f"Review pack: {pk.relative_to(p.root)}/ (MANIFEST.md, BRIEF, resolutions, every files_hash input"
@@ -904,6 +904,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    "output format, content hash). check: same as `ohmai check review:<phase>`.")
     s.add_argument("action", choices=["start", "check", "pack"])
     s.add_argument("phase", help="phase id or number, e.g. constraints or 5")
+    s.add_argument("--force-with-findings", action="store_true",
+                   help="write the brief even if the layout pre-review self-audit fails, and record those findings")
     s.set_defaults(fn=cmd_review)
 
     s = sub.add_parser("skill", help="print or install the agent skill")

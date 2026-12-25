@@ -4,7 +4,7 @@
 
 - `routing_layers`: `signal_layers` when the project sets it, otherwise every copper layer of the board
   (F.Cu, In1.Cu, ..., B.Cu), so inner layers are searched like outer ones.
-- `layer_costs`: equal weight by default; `handroute.inner.cost` / `handroute.layer_cost` change it.
+- `layer_costs`: outer layers 1.0, inner signal layers `handroute.inner.cost` (default 3.0); `handroute.layer_cost` overrides any layer.
 - project rules: `handroute.no_inner` (net regexes kept off inner layers), `handroute.layer_rules` (forbid a layer, or
   make it costlier, inside a box / part courtyard, optionally only for some nets) and `handroute.inner.max_run`
   (longest single run on a dedicated plane layer, checked on every path: an inner-plane jog, not a plane split).
@@ -71,14 +71,11 @@ def plane_forbidden_layers(cfg: dict, net: str | None = None) -> set[str]:
     A plane's own net may still use its layer.
     """
     planes = cfg.get("planes") or {}
-    out = set()
+    owners: dict[str, set[str]] = {}
     for n, ly in planes.items():
-        if not isinstance(ly, str) or ly in OUTER:
-            continue
-        if net is not None and n == net:
-            continue
-        out.add(ly)
-    return out
+        if isinstance(ly, str) and ly not in OUTER:
+            owners.setdefault(ly, set()).add(str(n))
+    return {ly for ly, nets in owners.items() if net is None or net not in nets}
 
 
 def plane_layers(cfg: dict) -> set[str]:
@@ -90,10 +87,12 @@ def plane_signal_copper(cfg: dict, board) -> dict[str, dict[str, float]]:
     {layer: {net: track mm}}. Legacy signal tracks there split the plane and block through vias."""
     out: dict[str, dict[str, float]] = {}
     planes = cfg.get("planes") or {}
-    owner = {str(ly): str(n) for n, ly in planes.items()}
+    owner: dict[str, set[str]] = {}
+    for n, ly in planes.items():
+        owner.setdefault(str(ly), set()).add(str(n))
     for s in getattr(board, "segments", []) or []:
         ly = str(s.layer)
-        if ly not in owner or s.net == owner[ly]:
+        if ly not in owner or s.net in owner[ly]:
             continue
         mm = math.dist((s.x0, s.y0), (s.x1, s.y1))
         row = out.setdefault(ly, {})
@@ -110,27 +109,100 @@ def layer_costs(cfg: dict, layers: list[str], board=None) -> dict[int, float]:
     return {i: float(lc.get(n, 1.0 if n in OUTER else inner)) for i, n in enumerate(layers)}
 
 
-def _matches(pats, net: str) -> bool:
-    if pats is None:
+def rules(cfg: dict) -> list[dict]:
+    return list(((cfg.get("handroute") or {}).get("layer_rules")) or [])
+
+
+def _matches(pats, net: str | None) -> bool:
+    if pats is None or net is None:
         return True
     if isinstance(pats, str):
         pats = [pats]
     return any(re.search(p, net or "") for p in pats)
 
 
-def _rule_box(rule: dict, board):
+def applies(rule: dict, net: str | None) -> bool:
+    return _matches(rule.get("nets"), net)
+
+
+def rule_name(rule: dict, k: int) -> str:
+    return str(rule.get("name") or f"layer_rules[{k}]")
+
+
+def rule_layers(rule: dict) -> list[str]:
+    if isinstance(rule.get("layers"), list):
+        return list(rule["layers"])
+    return [rule["layer"]] if isinstance(rule.get("layer"), str) else []
+
+
+def rule_box(rule: dict, board):
+    """(x0, y0, x1, y1), 'all' for the whole board, or None when the referenced part is not on the board."""
     m = float(rule.get("margin") or 0.0)
     if rule.get("box") is not None:
         x0, y0, x1, y1 = (float(v) for v in rule["box"])
         return min(x0, x1) - m, min(y0, y1) - m, max(x0, x1) + m, max(y0, y1) + m
     if rule.get("ref"):
-        fp = board.footprints.get(rule["ref"])
+        fp = (getattr(board, "footprints", {}) or {}).get(rule["ref"])
         if fp is None:
             return None
-        cy = fp.courtyard or (min(p.box[0] for p in fp.pads), min(p.box[1] for p in fp.pads),
-                              max(p.box[2] for p in fp.pads), max(p.box[3] for p in fp.pads))
+        cy = fp.courtyard
+        if cy is None:
+            xs = [p.box for p in (fp.pads or [])] or [(fp.x, fp.y, fp.x, fp.y)]
+            cy = (min(b[0] for b in xs), min(b[1] for b in xs), max(b[2] for b in xs), max(b[3] for b in xs))
         return cy[0] - m, cy[1] - m, cy[2] + m, cy[3] + m
     return "all"
+
+
+_rule_box = rule_box
+
+
+def _clip_segment_to_box(x0: float, y0: float, x1: float, y1: float, box) -> float:
+    """Length in mm of segment (x0, y0)-(x1, y1) lying inside box (bx0, by0, bx1, by1) or 'all'."""
+    length = math.hypot(x1 - x0, y1 - y0)
+    if box == "all":
+        return length
+    bx0, by0, bx1, by1 = box
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - bx0), (dx, bx1 - x0), (-dy, y0 - by0), (dy, by1 - y0)):
+        if abs(p) < 1e-12:
+            if q < 0.0:
+                return 0.0
+        else:
+            t = q / p
+            if p < 0.0:
+                if t > t1:
+                    return 0.0
+                if t > t0:
+                    t0 = t
+            else:
+                if t < t0:
+                    return 0.0
+                if t < t1:
+                    t1 = t
+    if t1 <= t0:
+        return 0.0
+    return length * (t1 - t0)
+
+
+def violations(cfg: dict, board) -> list[dict]:
+    """Existing track copper that breaks a `forbid: true` rule: [{rule, layer, net, mm}]."""
+    out: dict[tuple, float] = {}
+    for k, rule in enumerate(rules(cfg)):
+        if not rule.get("forbid"):
+            continue
+        box = rule_box(rule, board)
+        if box is None:
+            continue
+        r_layers = set(rule_layers(rule))
+        for s in getattr(board, "segments", []) or []:
+            if str(s.layer) not in r_layers or not applies(rule, s.net):
+                continue
+            clipped = _clip_segment_to_box(s.x0, s.y0, s.x1, s.y1, box)
+            if clipped > 0.0:
+                key = (rule_name(rule, k), str(s.layer), s.net or "<no net>")
+                out[key] = out.get(key, 0.0) + clipped
+    return [{"rule": r, "layer": ly, "net": n, "mm": round(mm, 3)} for (r, ly, n), mm in sorted(out.items())]
 
 
 def rule_obstacles(cfg: dict, board, net: str, layers: list[str], g, start_oid: int = 100000) -> list:
@@ -220,7 +292,14 @@ def pour_areas(cfg: dict, board, net: str, layers: list[str]) -> list[tuple[str,
     hr = cfg.get("handroute") or {}
     if not hr.get("pour_area_cost", 8.0):
         return []
-    ruled = {ly for r in hr.get("layer_rules") or [] for ly in r.get("layers") or []}
+    # Only a whole-layer rule that applies to this net overrides pour_area_cost on that layer;
+    # a scoped box/ref or different-net rule leaves pour_area_cost active elsewhere on the layer.
+    ruled = {
+        ly
+        for r in hr.get("layer_rules") or []
+        if r.get("box") is None and not r.get("ref") and _matches(r.get("nets"), net)
+        for ly in rule_layers(r)
+    }
     planes = plane_layers(cfg)
     pts: dict[tuple[str, str], list] = {}
     for z in getattr(board, "zones", []) or []:

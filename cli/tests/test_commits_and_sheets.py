@@ -379,7 +379,7 @@ def test_doctor_warns_without_hook(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(kicad, "kicad_cli", lambda: "fictional-kicad-cli")
     monkeypatch.setattr(kicad, "version", lambda: "9.0.2")
-    monkeypatch.setattr(pins, "detect_freerouting", lambda pin=None: ("2.5.0", None, None))
+    monkeypatch.setattr(pins, "detect_freerouting", lambda pin=None: ("2.6.0", None, None))
     monkeypatch.setattr(pins, "detect_jdk", lambda: ("25.0.4.1", "java"))
     monkeypatch.setattr(pins, "detect_easyeda", lambda: ("1.0.1", "easyeda2kicad"))
     monkeypatch.delenv("OHMAI_ALLOW_UNPINNED", raising=False)
@@ -425,3 +425,15 @@ def test_pre_push_preserves_lfs_gate_and_ref_stdin(repo, tmp_path, monkeypatch):
                             input='fictional ref update\n', text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     assert capture.read_text() == 'fictional ref update\n'
+
+
+def test_new_survives_hooks_path_dev_null(tmp_path, monkeypatch):
+    """core.hooksPath=/dev/null must not abort `ohmai new` before the phase branch is created."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "/dev/null")
+    d = tmp_path / "demo"
+    assert main(["new", str(d), "--idea", "hook quarantine"]) == 0
+    branch = subprocess.run(["git", "-C", str(d), "branch", "--show-current"], capture_output=True, text=True, check=True)
+    assert branch.stdout.strip() == "phase/requirements"
+    assert (d / ".git" / "hooks" / "commit-msg").is_file()

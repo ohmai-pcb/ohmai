@@ -136,6 +136,7 @@ def test_ses_bad_clean_twins_ignore_fixed_copper():
 
 @pytest.mark.parametrize('layer,ok', [('GND', False), ('B.Cu', True)])
 def test_run_refuses_new_non_signal_wires(tmp_path, monkeypatch, layer, ok):
+    monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")  # fake jar test double
     import subprocess
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'data'))
     jar = tmp_path / 'freerouting.jar'

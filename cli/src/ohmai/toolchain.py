@@ -378,9 +378,15 @@ def entry_for(project: Project, name: str, found: Found | None, old: dict | None
     for k in ("sha256", "hash_scope", "files", "java"):
         if found and k in found:
             e[k] = found[k]
-    if found and "path" in found:
+    if found and "path" in found and not _anonymous(project):
         e["seen_at"] = found["path"]
     return e
+
+
+def _anonymous(project: Project) -> bool:
+    """`anonymous: true` in ohmai.yaml: do not record machine-local install paths in the lock."""
+    v = project.config.get("anonymous") if isinstance(project.config, dict) else None
+    return v is True or (isinstance(v, str) and v.strip().lower() == "true")
 
 
 def make_lock(project: Project, opts: dict | None = None) -> tuple[dict, list[str], list[str]]:
@@ -407,6 +413,8 @@ def make_lock(project: Project, opts: dict | None = None) -> tuple[dict, list[st
     tag = kicadlibs.pinned(project)
     if tag and not tools.get("kicad-libs", {}).get("version"):
         problems.append(f"KiCad libraries {tag} (ohmai.yaml kicad.libraries) not installed: ohmai kicad-libs install")
+    from ohmai import pins
+    problems.extend(pins.installed_release_pin_problems(project, opts))
     data = {"schema": SCHEMA, "generated": {"date": date.today().isoformat(), "by": f"ohmai lock ({__version__})"},
             "tools": tools}
     if old.get("history"):
@@ -424,7 +432,8 @@ def _newer_ohmai(version: str, rng: str) -> bool:
     if not m:
         return False
     have = vtuple(version)[:2]
-    return len(have) == 2 and have > (int(m.group(1)), int(m.group(2)))
+    want_maj, want_min = int(m.group(1)), int(m.group(2))
+    return len(have) == 2 and have[0] == want_maj and have[1] > want_min
 
 
 def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
@@ -452,8 +461,9 @@ def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
         return "PASS", f"{name}: not used (locked absent)" + (f"; {found['version']} installed, ignored" if found else "")
     if found is None:
         return "FAIL", f"{name}: locked {v}, not installed{hint}"
+    is_jlc_db = name == "jlcparts" and (str(found["version"]).startswith("db-") or str(v).startswith("db-"))
     if str(found["version"]) != str(v):
-        if name == "jlcparts":
+        if is_jlc_db:
             # the database version is the download date of cache.sqlite3; a newer download is not a design change
             return "WARN", (f"{name}: installed database {found['version']} differs from the locked {v}; parts search "
                             f"results may differ from the locked database. Use the locked database "
@@ -465,6 +475,9 @@ def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
         return "FAIL", (f"{name} {v}: runs on Java {found.get('java') or '(not found)'} != locked Java {want['java']} "
                         "(tier 1; set FREEROUTING_JAVA to the locked runtime or `ohmai upgrade`)")
     if want.get("sha256") and found.get("sha256") and want["sha256"] != found["sha256"]:
+        if is_jlc_db:
+            return "WARN", (f"{name}: installed database {found['version']} has a different content hash than the "
+                            f"locked {v}; use OHMAI_JLCPARTS_DB=<that cache.sqlite3> or refresh with ohmai upgrade jlcparts")
         if want.get("hash_scope", found.get("hash_scope")) == "portable":
             return "FAIL", f"{name} {v}: content hash differs from the lock (same version, different files: " \
                            f"modified or corrupt install?)"

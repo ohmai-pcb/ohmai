@@ -104,7 +104,8 @@ def test_anonymous_decision_ids(gitproj):
     assert check_ref(p, "D-001") == (None, "decision")
     assert "no entry in docs/decisions.md" in check_ref(p, "D-002")[0]
     (p.root / "docs" / "decisions.md").unlink()
-    assert check_ref(p, "D-002") == (None, "decision")   # no log: nothing to validate against
+    err, kind = check_ref(p, "D-002")
+    assert kind == "invalid" and err and "docs/decisions.md does not exist" in err
 
 
 def _issue_review(p, ref, resolution="fixed"):

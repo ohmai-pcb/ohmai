@@ -181,6 +181,30 @@ def move_checks(cfg: dict, board_path: Path, ops: list[dict]) -> tuple[list[dict
                      'courtyard': [round(v, 4) for v in cy] if cy else None, 'new_courtyard_overlaps': new})
         if new:
             errors.append(f"{o['id']}: {o['ref']} at {x:g},{y:g} rot {rot:g}: " + '; '.join(new))
+    # Pairwise courtyard collision check between footprints moved together (not covered by ignore=others above).
+    moved_info = []
+    for row in rows:
+        fp = board.footprints.get(row['ref'])
+        if fp is not None:
+            moved_info.append((row, fp, tuple(row['courtyard']) if row['courtyard'] else None))
+    for i in range(len(moved_info)):
+        row_a, fp_a, cy_a = moved_info[i]
+        if cy_a is None:
+            continue
+        for j in range(i + 1, len(moved_info)):
+            row_b, fp_b, cy_b = moved_info[j]
+            if cy_b is None or fp_a.side != fp_b.side:
+                continue
+            was_ov = bool(fp_a.courtyard and fp_b.courtyard and L.overlap(fp_a.courtyard, fp_b.courtyard))
+            if not was_ov and L.overlap(cy_a, cy_b):
+                ox = min(cy_a[2], cy_b[2]) - max(cy_a[0], cy_b[0])
+                oy = min(cy_a[3], cy_b[3]) - max(cy_a[1], cy_b[1])
+                msg = f"courtyard overlaps {row_b['ref']} by {ox:.2f} x {oy:.2f} mm (both moved)"
+                row_a['new_courtyard_overlaps'].append(msg)
+                row_b['new_courtyard_overlaps'].append(
+                    f"courtyard overlaps {row_a['ref']} by {ox:.2f} x {oy:.2f} mm (both moved)"
+                )
+                errors.append(f"{row_a['id']}+{row_b['id']}: {row_a['ref']} and {row_b['ref']}: {msg}")
     return rows, errors
 
 

@@ -13,11 +13,11 @@ attrs==26.1.0
 rpds-py==2026.9.1 ; python_version >= "3.11"
 rpds-py==0.30.0 ; python_version < "3.11"     # 2026.x needs Python 3.11; ohmai supports 3.10
 typing-extensions==4.16.0 ; python_version < "3.13"
-# layout extra (ohmai[layout])
 numpy==2.5.4 ; python_version >= "3.12"
 numpy==2.2.6 ; python_version < "3.12"       # 2.3+ needs Python 3.11/3.12; ohmai supports 3.10
 shapely==2.2.0 ; python_version >= "3.11"
 shapely==2.1.2 ; python_version < "3.11"     # 2.2 needs Python 3.11
+Pillow==12.2.0
 # dev
 pytest==9.1.1
 iniconfig==2.3.1

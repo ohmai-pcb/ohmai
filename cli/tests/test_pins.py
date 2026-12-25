@@ -21,8 +21,8 @@ def test_shipped_manifest_pins_this_release():
     data = _manifest()
     assert data["schema"] == pins.SCHEMA
     tools = data["tools"]
-    assert tools["freerouting"]["version"] == "2.5.0"
-    assert tools["freerouting"]["url"].endswith("/v2.5.0/freerouting-2.5.0.jar")
+    assert tools["freerouting"]["version"] == "2.6.0"
+    assert tools["freerouting"]["url"].endswith("/v2.6.0/freerouting-2.6.0.jar")
     assert len(tools["freerouting"]["sha256"]) == 64
     assert tools["jdk"]["version"] == "25" and tools["jdk"]["match"] == "major"
     assert tools["kicad"]["version"] == "9.0.2"
@@ -74,7 +74,7 @@ def test_allow_unpinned_env_downgrades_to_warning(monkeypatch):
 
 
 def test_allow_unpinned_project_config(tmp_path):
-    found = {"kicad-cli": "9.1.0", "freerouting": "2.5.0", "jdk": "25.0.1", "easyeda2kicad": "1.0.1"}
+    found = {"kicad-cli": "9.1.0", "freerouting": "2.6.0", "jdk": "25.0.1", "easyeda2kicad": "1.0.1"}
     # no project -> FAIL
     assert next(r for r in _items(found, cwd=tmp_path) if r.name == "kicad-cli").status == "FAIL"
     (tmp_path / "ohmai.yaml").write_text("project: x\nhardware: {schematic: a, pcb: b}\n"
@@ -85,16 +85,16 @@ def test_allow_unpinned_project_config(tmp_path):
 
 
 def test_matching_versions_pass():
-    found = {"kicad-cli": "9.0.2", "freerouting": "2.5.0", "jdk": "25.0.4.1", "easyeda2kicad": "1.0.1"}
+    found = {"kicad-cli": "9.0.2", "freerouting": "2.6.0", "jdk": "25.0.4.1", "easyeda2kicad": "1.0.1"}
     res = _items(found)
     assert all(r.status == "PASS" for r in res), res
 
 
 def test_freerouting_sha256_mismatch_fails(tmp_path):
     pin = dict(_manifest()["tools"]["freerouting"])
-    res = pins.check_one("freerouting", pin, "2.5.0", digest="0" * 64)
+    res = pins.check_one("freerouting", pin, "2.6.0", digest="0" * 64)
     assert res.status == "FAIL" and "sha256 mismatch" in res.message
-    res = pins.check_one("freerouting", pin, "2.5.0", digest=pin["sha256"])
+    res = pins.check_one("freerouting", pin, "2.6.0", digest=pin["sha256"])
     assert res.status == "PASS"
 
 
@@ -111,7 +111,7 @@ def test_setup_fetches_jar_verifies_checksum_and_prints_notice(tmp_path, monkeyp
     digest = pins.file_sha256(src)
     pin["url"] = src.resolve().as_uri()
     pin["sha256"] = digest
-    pin["filename"] = "freerouting-2.5.0.jar"
+    pin["filename"] = "freerouting-2.6.0.jar"
     data = {"schema": pins.SCHEMA, "tools": {
         "freerouting": pin,
         "jdk": {"version": "25", "match": "major"},
@@ -126,9 +126,9 @@ def test_setup_fetches_jar_verifies_checksum_and_prints_notice(tmp_path, monkeyp
     # Avoid a real pip; easyeda already "installed".
     notices, errors = pins.install_all(data=data)
     assert not errors, errors
-    dest = tmp_path / "cache/freerouting/freerouting-2.5.0.jar"
+    dest = tmp_path / "cache/freerouting/freerouting-2.6.0.jar"
     assert dest.is_file() and pins.file_sha256(dest) == digest
-    assert any(n.startswith("freerouting 2.5.0") and "sha256 ok" in n for n in notices)
+    assert any(n.startswith("freerouting 2.6.0") and "sha256 ok" in n for n in notices)
     assert any(n.startswith("kicad 9.0.2") for n in notices)
     assert any(n.startswith("jdk 25.0.4.1") for n in notices)
     assert any("easyeda2kicad 1.0.1" in n for n in notices)
@@ -139,7 +139,7 @@ def test_setup_fetches_jar_verifies_checksum_and_prints_notice(tmp_path, monkeyp
     notices, errors = pins.install_all(data=data)
     assert not errors
     assert pins.file_sha256(dest) == digest
-    baks = list((tmp_path / "cache/freerouting").glob("freerouting-2.5.0.jar.*.bak"))
+    baks = list((tmp_path / "cache/freerouting").glob("freerouting-2.6.0.jar.*.bak"))
     assert len(baks) == 1 and baks[0].read_bytes() == b"corrupt"
 
     # A digest that does not match the downloaded file is rejected; dest stays.
@@ -171,7 +171,7 @@ def test_doctor_includes_pin_results(tmp_path, monkeypatch, capsys):
         pins.PinResult("kicad-cli", "FAIL", "9.0.2 (range 9.0.x)", None,
                        "expected 9.0.2 (range 9.0.x), found not found. Fix: ohmai setup. "
                        "Or OHMAI_ALLOW_UNPINNED=1 to test this version"),
-        pins.PinResult("freerouting", "PASS", "2.5.0", "2.5.0", "freerouting 2.5.0 matches pin 2.5.0"),
+        pins.PinResult("freerouting", "PASS", "2.6.0", "2.6.0", "freerouting 2.6.0 matches pin 2.6.0"),
         pins.PinResult("jdk", "PASS", "25 (major)", "25.0.4.1", "jdk 25.0.4.1 matches pin 25 (major)"),
         pins.PinResult("easyeda2kicad", "PASS", "1.0.1", "1.0.1", "easyeda2kicad 1.0.1 matches pin 1.0.1"),
     ])
@@ -187,7 +187,7 @@ def test_cli_setup_check_uses_install_all(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pins, "install_all", lambda **k: (["kicad 9.0.2  /usr/bin/kicad-cli"], []) if k.get("download") is False else (_ for _ in ()).throw(AssertionError("should not download")))
     monkeypatch.setattr(pins, "check_all", lambda cwd=None, **k: [
         pins.PinResult("kicad-cli", "PASS", "9.0.2", "9.0.2", "kicad-cli 9.0.2 matches pin 9.0.2"),
-        pins.PinResult("freerouting", "PASS", "2.5.0", "2.5.0", "freerouting 2.5.0 matches pin 2.5.0"),
+        pins.PinResult("freerouting", "PASS", "2.6.0", "2.6.0", "freerouting 2.6.0 matches pin 2.6.0"),
         pins.PinResult("jdk", "PASS", "25 (major)", "25.0.1", "jdk 25.0.1 matches pin 25 (major)"),
         pins.PinResult("easyeda2kicad", "PASS", "1.0.1", "1.0.1", "easyeda2kicad 1.0.1 matches pin 1.0.1"),
     ])
@@ -274,7 +274,7 @@ def test_discover_jdk_prefers_25_over_path_java_21(tmp_path, monkeypatch):
 
 def test_user_data_path_is_ohmai_owned_per_version(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    path = pins.freerouting_user_data_path("2.5.0")
-    assert path == tmp_path / "data/ohmai/freerouting/2.5.0/userdata"
+    path = pins.freerouting_user_data_path("2.6.0")
+    assert path == tmp_path / "data/ohmai/freerouting/2.6.0/userdata"
     assert ".config/freerouting" not in path.as_posix()
-    assert pins.freerouting_user_data_path().as_posix().endswith("/ohmai/freerouting/2.5.0/userdata")
+    assert pins.freerouting_user_data_path().as_posix().endswith("/ohmai/freerouting/2.6.0/userdata")

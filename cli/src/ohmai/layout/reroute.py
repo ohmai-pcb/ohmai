@@ -353,7 +353,7 @@ def _in_box(b, x, y) -> bool:
 _CLASS_TOKENS = ("POWER", "PWR", "BATT", "HV", "GND", "SW", "SWITCH", "VBUS", "VIN", "STEREO")
 
 _DEFAULT_PROTECTED_NAMES = [
-    r"(^|[^A-Za-z])(SW[0-9]*_NODE|HIDRV[0-9]*|LODRV[0-9]*|REGN)([^A-Za-z]|$)",
+    r"(^|[^A-Za-z])(SW[0-9]*_NODE)([^A-Za-z]|$)",
 ]
 _DEFAULT_POWER_CLASSES = ["POWER", "PWR", "BATT", "HV", "GND", "SW", "SWITCH", "VBUS", "VIN"]
 

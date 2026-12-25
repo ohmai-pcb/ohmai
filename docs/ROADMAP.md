@@ -42,7 +42,7 @@ Everything below ships in 0.1.0.
 - CI and the weekly canary verified on GitHub (kicad/kicad:9.0 container, sticky comment, KiBot release);
   first real `ohmai upgrade` (kicad-cli 9.0.x) through the suites.
 
-## v0.3: design-intent checks (v0.3.0 released 2026-12-18)
+## v0.3: design-intent checks (v0.3.0 released 2026-12-18; v0.3.1 stabilization 2026-12-24)
 Shipped in `0.3.0`: layout autonomy (`why-blocked`, `escape-plan`, `reroute-region`, `plane-layers`,
 `layer-rules`), `layout silk`, `3d-models` check and tracked project-library model storage, multi-unit
 schematic build, review-gate fix-first and `anonymous: true` refs, hierarchical netlist cache invalidation,
@@ -54,18 +54,51 @@ hand-placed symbol preservation, and `creepage` PASS/SKIP reporting.
   (`units:` in the layout yaml); pin-map per unit still open.
 - Dense QFN escape/fanout improvements (shipped in 0.3.0: `escape-plan`, `why-blocked`, `reroute-region`).
 - Net voltage annotations (from the power tree) → abs-max and capacitor/resistor rating checks per pin.
-- Creepage/clearance: `ohmai check creepage` PASS/SKIP shipped in 0.3.0; generating `.kicad_dru` rules from
+- Creepage/clearance: `ohmai check creepage` PASS on explicit creepage/safety `.kicad_dru` rules (otherwise `TODO` in 0.3.1); generating `.kicad_dru` rules from
   the `docs/safety.md` table and its known-bad case remain open.
 - Schematic visual diff (KiBot/KiRi style) posted in PRs.
 - Publish `ohmai` to PyPI: trusted-publishing job in `release.yml` (environment `pypi`), first upload.
 - passive-mpn: more vendor codes (Panasonic ERJ, KEMET, TDK C-series) and voltage/dielectric decode.
 
-## v0.4: sourcing and outputs
+## v0.4: sourcing, outputs, and design-discipline gates
 - Sourcing adapters (Nexar/Octopart, LCSC, DigiKey, Mouser) that fill price/stock/lifecycle with
   source+date. Never scraped silently. (jlcparts offline search exists: `ohmai parts search`.)
 - KiKit panels / fab presets as a release step (locked already).
 - Fab profiles (JLC, PCBWay, Aisler, ...): DRC rules, BOM/PnP formats, actual-purchase import.
 - `release`: assembly drawings with pin-1 marks, STEP, iBoM, rotation-offset table per fab.
+- Placement discipline and pre-routing checkpoints: group-first locality to the IC and to external
+  connectors, visible group moats, an alignment grid, 90-degree rotation discipline, a primary-side
+  target percentage, a placement-only DRC gate, locked anchors, voltage-domain corridors, and a
+  pre-routing pad-to-pad creepage floor.
+- Schematic readability and generator upgrades: `ohmai check schematic --unchanged-nets <baseline>`,
+  frame and title-block intrusion, text-versus-symbol/wire and text-to-body distance checks,
+  wire-versus-body clearance and mid-wire foreign-pin detection, power-symbol orientation and
+  decoupling proximity, sheet fill/density and a per-sheet paper option, an entity-escaping lint,
+  root-sheet geometry and minimum box height, text and block-outline YAML keys, and per-crossing
+  allowlists.
+- Routing, copper quality and workflow checks: copper-quality metrics (diagonal share, via count,
+  short segments, staircase inflation), joint exit-threshold evaluation with the unconnected count,
+  pour-partitioning review before signal routing, current-sizing arithmetic kept separate from
+  continuity, a reproducible clean-checkout regeneration check, a connector-geography table and a
+  comparable-board density check, explicit cost-basis labeling, and `ohmai doctor` runtime-library
+  and persistent-path checks with an owner-approved re-lock path.
+- Reliability and architecture priorities (from the 0.3.1 overall review), in rank order:
+  1. Distinguish `kicad-cli` startup/loader failures (for example a missing runtime library) from design
+     failures in `kicad.version`/`kicad.run`, the checks, and `ohmai doctor`, with a regression test.
+  2. Include design-intent files (`hardware/layout.yaml`, `*.kicad_pro`, `*.kicad_dru`) in the layout
+     review hash and sources, so changing layer or creepage rules invalidates an existing layout review.
+  3. Tighten Phase 8 and review gate semantics: decide whether `ohmai check placement` joins Phase 8
+     (`ohmai check layout`) or stays standalone, and whether unwaived low reviewer independence or a
+     missing BRIEF should FAIL rather than WARN under `--gate`.
+  4. Harden schematic generation: atomic temp-file swap in `schgen.build` (no partial output on failure),
+     fail (don't warn) on `schkeep` errors, and move `schkeep` onto `sexp.py` (or emit the
+     `ohmai_generated` marker it looks for).
+  5. Split the large `layout/` modules (`steps.py`, `blocked.py`, `reroute.py`) along existing seams
+     as pure moves under the existing tests.
+  6. Replace regex parsing of `.kicad_dru`, `.kicad_mod`, and DSN files with `sexp.py`, one format at a time.
+  7. Make routing budgets deterministic (expansion counts instead of wall-clock seconds, or record the
+     budget used).
+  8. Keep tool/lock tests hermetic, so CI never depends on the KiCad libraries or tool caches of the runner.
 
 ## v0.5: datasheet assistance
 - Datasheet → draft constraints file (pin table extraction with page anchors). Always `draft`, never

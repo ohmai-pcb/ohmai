@@ -207,3 +207,28 @@ def test_freerouting_manifest_version_wins(proj, tmp_path, monkeypatch):
     monkeypatch.setenv("FREEROUTING_JAVA", str(tmp_path / "no-java"))
     found = tc.detect_freerouting(proj)
     assert found["version"] == "2.1.0" and "java" not in found
+
+
+def test_lock_omits_seen_at_in_anonymous_mode(proj, tmp_path, monkeypatch):
+    cfg = proj.root / "ohmai.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    # Hermetic: a fake Freerouting jar guarantees one machine-local install path is detected,
+    # whether or not the runner has kicad-cli, Freerouting or other tools with a recorded path.
+    jar = _jar(tmp_path / "freerouting-2.6.0.jar", "2.6.0")
+    monkeypatch.setenv("FREEROUTING_JAR", str(jar))
+    monkeypatch.delenv("OHMAI_FREEROUTING_JAR", raising=False)
+    monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")   # the fake jar's sha256 is not the release pin
+    assert main(["lock"]) == 0
+    normal = (proj.root / "toolchain.lock.yaml").read_text(encoding="utf-8")
+    assert "seen_at:" in normal
+    assert str(jar) in normal
+
+    if "anonymous:" in text:
+        cfg.write_text(text.replace("anonymous: false", "anonymous: true"), encoding="utf-8")
+    else:
+        cfg.write_text(text.rstrip() + "\nanonymous: true\n", encoding="utf-8")
+    assert main(["lock"]) == 0
+    anon = (proj.root / "toolchain.lock.yaml").read_text(encoding="utf-8")
+    assert "seen_at:" not in anon
+    data = yaml.safe_load(anon)
+    assert all("seen_at" not in (e or {}) for e in (data.get("tools") or {}).values())

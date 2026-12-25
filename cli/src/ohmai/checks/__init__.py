@@ -67,6 +67,9 @@ def run(project: Project, name: str, opts: dict) -> Result:
         return Result(name, FAIL, "invalid CSV", [str(e)])
     except FileNotFoundError as e:
         return Result(name, SKIP if "kicad-cli" in str(e) else FAIL, str(e))
+    except ImportError as e:
+        pkg = getattr(e, "name", None) or str(e)
+        return Result(name, SKIP, f"missing Python dependency '{pkg}': {e} (reinstall with `pip install ohmai`)")
 
 
 # import for side effects (registration)

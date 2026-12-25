@@ -14,6 +14,7 @@ export cannot be used as a coverage check. Two detections:
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -25,28 +26,50 @@ from ohmai.models3d import footprint_model_paths, resolve_model_path
 from ohmai.project import Project
 from ohmai.sexp import find, parse
 
-LOADERS = ("libs3d_plugin_oce", "libs3d_plugin_vrml")
+LOADERS = ("libs3d_plugin_oce", "libs3d_plugin_vrml", "s3d_plugin_oce", "s3d_plugin_vrml")
 DIFF_THRESHOLD = 24          # per-pixel grey difference counted as "changed"
 MIN_CHANGED_PIXELS = 40          # fewer changed pixels than this: the bodies count as not drawn
 
 
 def plugin_dirs(exe: str | None = None) -> list[Path]:
-    """Candidate 3D plugin directories: next to the kicad-cli installation, then the system locations."""
+    """Candidate 3D plugin directories: next to the kicad-cli installation, then Linux/macOS/Windows system locations."""
     exe = exe or kicad.kicad_cli()
     out: list[Path] = []
     if exe:
         real = Path(exe).resolve()
-        prefix = real.parent.parent          # <prefix>/bin/kicad-cli
+        prefix = real.parent.parent          # <prefix>/bin/kicad-cli or KiCad.app/Contents
         for lib in ("lib", "lib64"):
             base = prefix / lib
             out.append(base / "kicad" / "plugins" / "3d")
             if base.is_dir():
                 out += sorted(base.glob("*/kicad/plugins/3d"))
         out.append(prefix / "lib" / "kicad" / "plugins" / "3d")
+        # macOS app bundle: KiCad.app/Contents/MacOS/kicad-cli -> KiCad.app/Contents/PlugIns/3d
+        out.append(prefix / "PlugIns" / "3d")
+        # Windows installation: <prefix>/bin/kicad-cli.exe -> bin/scripting/plugins, bin/plugins/3d
+        out.append(real.parent / "scripting" / "plugins")
+        out.append(real.parent / "plugins" / "3d")
+    # Linux system locations
     for base in (Path("/usr/lib"), Path("/usr/local/lib"), Path("/usr/lib64")):
         out.append(base / "kicad" / "plugins" / "3d")
         if base.is_dir():
             out += sorted(base.glob("*/kicad/plugins/3d"))
+    # macOS standard bundle locations
+    for mac in (Path("/Applications/KiCad/KiCad.app/Contents/PlugIns/3d"),
+                Path("/Applications/KiCad.app/Contents/PlugIns/3d"),
+                Path.home() / "Applications" / "KiCad" / "KiCad.app" / "Contents" / "PlugIns" / "3d"):
+        out.append(mac)
+    # Windows standard installation locations
+    for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        val = os.environ.get(env_key)
+        if not val:
+            continue
+        kroot = Path(val) / "KiCad"
+        out.append(kroot / "bin" / "scripting" / "plugins")
+        out.append(kroot / "lib" / "kicad" / "plugins" / "3d")
+        if kroot.is_dir():
+            out += sorted(kroot.glob("*/bin/scripting/plugins"))
+            out += sorted(kroot.glob("*/lib/kicad/plugins/3d"))
     seen, uniq = set(), []
     for d in out:
         if str(d) not in seen:
@@ -81,8 +104,7 @@ def referenced_models(project: Project) -> tuple[int, int]:
         if not paths:
             continue
         refs += 1
-        r = resolve_model_path(project, paths[0])
-        if r is not None and r.is_file():
+        if any((r := resolve_model_path(project, p)) is not None and r.is_file() for p in paths):
             ok += 1
     return refs, ok
 
