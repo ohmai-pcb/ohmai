@@ -18,7 +18,7 @@ The script is idempotent and does the following:
   (the originals are kept as `*.bak-ohmai`) and retries.
 - Installs `poppler-utils` and `librsvg2-bin`.
 - Creates the **durable** venv `~/ohmai-venv`, runs `pip install -e cli[dev,layout]`, writes
-  `~/ohmai-venv/env.sh`, then runs `ohmai setup` (Freerouting 2.5.0 jar with sha256, easyeda2kicad
+  `~/ohmai-venv/env.sh`, then runs `ohmai setup` (Freerouting 2.6.0 jar with sha256, easyeda2kicad
   1.0.1 with PyPI hashes, JDK 25 / KiCad checks). Setup does not touch `~/.config/freerouting` or a
   2.2.4 install.
 

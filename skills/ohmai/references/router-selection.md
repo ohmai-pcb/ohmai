@@ -2,7 +2,7 @@
 <!-- Copyright 2026 The OhmAI contributors -->
 # Choose the router before routing
 
-How-to (commands, `--nets`, gates, 2.5.0 behaviour): `docs/routing/ROUTER-GUIDE.md` in the OhmAI source.
+How-to (commands, `--nets`, gates, 2.6.0 behaviour): `docs/routing/ROUTER-GUIDE.md` in the OhmAI source.
 Run-log template and upstream checklist: `docs/routing/FREEROUTING-RUNS.md`.
 
 
@@ -30,12 +30,12 @@ Run-log template and upstream checklist: `docs/routing/FREEROUTING-RUNS.md`.
 
 ## Known limits, with evidence
 
-- **Release pin:** this ohmai release requires Freerouting **2.5.0** (the jar, with JDK 25)
+- **Release pin:** this ohmai release requires Freerouting **2.6.0** (the jar, with JDK 25)
   as listed in the repo's `pinned-tools.yaml`. `ohmai setup` fetches that jar and verifies its
   sha256; `ohmai doctor` FAILs on a different version unless `OHMAI_ALLOW_UNPINNED=1`. The
   GraalVM native CLI is still not the supported path (see below).
 
-- **Preferred Freerouting: 2.5.0.** The 2.2.4 `to_trace_entries` /
+- **Preferred Freerouting: 2.6.0.** The 2.2.4 `to_trace_entries` /
   `combine_at_start` NPE ([upstream #721](https://github.com/freerouting/freerouting/issues/721))
   is fixed in 2.5.0. Retained crash DSNs complete without OhmAI coalescing.
   [2.5.0 re-test](https://github.com/ohmai-pcb/ohmai/blob/main/docs/routing/freerouting-log.md#fr-20261110--freerouting-250-upgrade-re-test-local).

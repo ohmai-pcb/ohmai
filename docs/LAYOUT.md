@@ -693,7 +693,7 @@ power layer gets a board-boundary plane on a pinless, reserved-name net
 (`__ohmai_reserved_layer_<layer>`). These are DSN-only reservations, **not new
 physical PCB copper**, and must never be imported as zones. Plane declarations
 and their pinless net definitions survive scoped net selection. This makes
-Freerouting 2.5.0 honour the layer's power role and still permits through-vias
+Freerouting 2.6.0 honours the layer's power role and still permits through-vias
 and antipads. A power type alone is insufficient: Freerouting treats it as
 signal when no plane exists. Full-layer `keepout` **and `wire_keepout`** were
 rejected by the forced F.Cu/B.Cu via control: both prevent through-via routing. Plane net copper already on

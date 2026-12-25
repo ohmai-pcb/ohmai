@@ -17,7 +17,7 @@ from ohmai.cli import main
 from ohmai.layout import steps
 from ohmai.project import find_project
 
-FR_SHA = "f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7"
+FR_SHA = "a2929fe37767a71d119f52ac99a1615a9aa2b0538742fa514ddafd72a7785729"
 
 
 @pytest.fixture
@@ -71,10 +71,10 @@ def _lock(p, **tools):
 
 def test_check_passes_when_pins_match_including_kicad_patch_and_jdk_patch(proj):
     p = _lock(proj, **{"kicad-app": {"tier": 1, "version": "9.0.9"},
-                       "freerouting": {"tier": 1, "version": "2.5.0", "sha256": FR_SHA}})
+                       "freerouting": {"tier": 1, "version": "2.6.0", "sha256": FR_SHA}})
     opts = _fake(**{
         "kicad-app": {"version": "9.0.9", "sha256": "a" * 64, "hash_scope": "machine"},
-        "freerouting": {"version": "2.5.0", "sha256": FR_SHA},
+        "freerouting": {"version": "2.6.0", "sha256": FR_SHA},
         "jdk": {"version": "25.0.5.1"},
         "easyeda2kicad": {"version": "1.0.1"},
     })
@@ -104,20 +104,20 @@ def test_installed_mismatch_fails(proj, tool, over, needle):
 
 def test_locked_freerouting_mismatch_fails_even_if_installed_matches(proj):
     p = _lock(proj, freerouting={"tier": 1, "version": "2.2.4"})
-    r = run(p, "toolchain", _fake(freerouting={"version": "2.5.0", "sha256": FR_SHA}))
+    r = run(p, "toolchain", _fake(freerouting={"version": "2.6.0", "sha256": FR_SHA}))
     assert r.status == "FAIL"
-    assert any("freerouting: locked 2.2.4" in d and "2.5.0" in d for d in r.details), r.details
+    assert any("freerouting: locked 2.2.4" in d and "2.6.0" in d for d in r.details), r.details
 
 
 def test_locked_kicad_jdk_easyeda_mismatch(proj):
     p = _lock(proj, **{
         "kicad-app": {"tier": 1, "version": "8.0.8"},
-        "freerouting": {"tier": 1, "version": "2.5.0", "java": "21.0.2"},
+        "freerouting": {"tier": 1, "version": "2.6.0", "java": "21.0.2"},
         "easyeda2kicad": {"tier": 1, "version": "0.8.0"},
     })
     r = run(p, "toolchain", _fake(
         **{"kicad-app": {"version": "9.0.2"}},
-        freerouting={"version": "2.5.0", "sha256": FR_SHA},
+        freerouting={"version": "2.6.0", "sha256": FR_SHA},
         jdk={"version": "25.0.4.1"},
         easyeda2kicad={"version": "1.0.1"},
     ))
@@ -130,7 +130,7 @@ def test_locked_kicad_jdk_easyeda_mismatch(proj):
 
 def test_freerouting_sha_mismatch_fails(proj):
     p = _lock(proj)
-    r = run(p, "toolchain", _fake(freerouting={"version": "2.5.0", "sha256": "1" * 64}))
+    r = run(p, "toolchain", _fake(freerouting={"version": "2.6.0", "sha256": "1" * 64}))
     assert r.status == "FAIL"
     assert any("sha256 mismatch" in d for d in r.details), r.details
 
@@ -150,7 +150,7 @@ def test_lock_refuses_installed_unpinned_freerouting(proj, tmp_path, monkeypatch
     assert main(["lock"]) == 1
     err = capsys.readouterr().err
     # the refusal must be the Freerouting pin, not an unrelated environment problem (e.g. missing KiCad libraries)
-    assert "freerouting: installed 2.2.4" in err and "2.5.0" in err, err
+    assert "freerouting: installed 2.2.4" in err and "2.6.0" in err, err
     assert "OHMAI_ALLOW_UNPINNED=1" in err, err
     assert "KiCad libraries" not in err, err
     assert not (proj.root / tc.LOCK_NAME).exists()
@@ -184,7 +184,7 @@ def test_autoroute_refuses_old_jar_from_env(proj, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="FREEROUTING_JAR") as ei:
         steps.prepare_autoroute(cfg, dsn_in=raw)
     msg = str(ei.value)
-    assert "2.2.4" in msg and "2.5.0" in msg and "ohmai setup" in msg and "OHMAI_ALLOW_UNPINNED=1" in msg
+    assert "2.2.4" in msg and "2.6.0" in msg and "ohmai setup" in msg and "OHMAI_ALLOW_UNPINNED=1" in msg
 
     monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")
     res = steps.prepare_autoroute(cfg, dsn_in=raw)

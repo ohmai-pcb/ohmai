@@ -23,7 +23,7 @@
 
 ## Quickstart
 
-**Requirements:** Python ≥ 3.10, git, and KiCad 9.0.x (`kicad-cli` on `PATH`; tested with 9.0.2; checks `SKIP` without it). External pinned tools: Freerouting 2.5.0 (jar + JDK 25) and easyeda2kicad 1.0.1, plus optional `rsvg-convert` and a local `jlcparts` SQLite DB. Shared/ephemeral boxes: see [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md).
+**Requirements:** Python ≥ 3.10, git, and KiCad 9.0.x (`kicad-cli` on `PATH`; tested with 9.0.2; checks `SKIP` without it). External pinned tools: Freerouting 2.6.0 (jar + JDK 25) and easyeda2kicad 1.0.1, plus optional `rsvg-convert` and a local `jlcparts` SQLite DB. Shared/ephemeral boxes: see [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md).
 
 ```bash
 pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.3.1#subdirectory=cli"   # latest release (v0.3.1); or from a checkout:
@@ -105,7 +105,7 @@ The 4-stage layout pipeline (`fit`, `fanout`, `autoroute`, `handroute`, `pour`) 
 - **`ohmai layout current`** — IPC-2152 (or legacy IPC-2221) screening of current targets against copper weight and temperature rise; reports width, pour-neck pass/fail, and stitching-via count.
 - **`ohmai layout pour --board` / `--section` / `--width-at`** — plane continuity and width reports on a chosen board or cut line.
 - **`ohmai layout handroute`** — bounded router for power, high-current, and custom-rule nets; island counts match KiCad.
-- **`ohmai layout autoroute`** — Freerouting 2.5.0 (jar + JDK 25) as a staged subprocess, scoped with `--nets` / `--exclude-nets`. An SES is not a DRC pass.
+- **`ohmai layout autoroute`** — Freerouting 2.6.0 (jar + JDK 25) as a staged subprocess, scoped with `--nets` / `--exclude-nets`. An SES is not a DRC pass.
 
 </details>
 
@@ -183,7 +183,7 @@ Each ohmai release ships `pinned-tools.yaml` with the exact external tool versio
 
 | Tool | Pin |
 |---|---|
-| Freerouting | 2.5.0 jar (GitHub release URL + sha256); use the jar with JDK 25, not the GraalVM native CLI. `ohmai layout autoroute` passes `--user_data_path` under `~/.local/share/ohmai/freerouting/<ver>/userdata` so `~/.config/freerouting` is untouched. |
+| Freerouting | 2.6.0 jar (GitHub release URL + sha256); use the jar with JDK 25, not the GraalVM native CLI. `ohmai layout autoroute` passes `--user_data_path` under `~/.local/share/ohmai/freerouting/<ver>/userdata` so `~/.config/freerouting` is untouched. |
 | JDK | 25 (major; any 25.x build). Auto-discovered from `~/.local/share/jdk25`, the ohmai cache, or `OHMAI_JDK_ROOT`; `FREEROUTING_JAVA` overrides. |
 | KiCad (`kicad-cli`) | 9.0.2 tested; accepted range `9.0.x` |
 | easyeda2kicad | 1.0.1 (PyPI, AGPL-3.0, subprocess only) |

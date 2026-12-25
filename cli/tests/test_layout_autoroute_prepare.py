@@ -240,7 +240,7 @@ def test_prepare_autoroute_passes_isolated_user_data_path(tmp_path: Path, monkey
     res = prepare_autoroute(cfg, dsn_in=raw)
     flag = next(a for a in res["cmd"] if str(a).startswith("--user_data_path="))
     path = Path(flag.split("=", 1)[1])
-    assert path == tmp_path / "data/ohmai/freerouting/2.5.0/userdata"
+    assert path == tmp_path / "data/ohmai/freerouting/2.6.0/userdata"
     assert path.is_dir()
     assert path.as_posix() == res["user_data_path"]
     assert "/.config/freerouting" not in path.as_posix()
@@ -270,7 +270,7 @@ def test_run_autoroute_appends_user_data_path_when_missing(tmp_path: Path, monke
                              ses_out=str(ses), timeout_sec=1))
     flag = next(a for a in seen["cmd"] if str(a).startswith("--user_data_path="))
     path = Path(flag.split("=", 1)[1])
-    assert path == tmp_path / "data/ohmai/freerouting/2.5.0/userdata"
+    assert path == tmp_path / "data/ohmai/freerouting/2.6.0/userdata"
     assert path.is_dir()
 
 

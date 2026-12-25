@@ -214,7 +214,7 @@ def test_lock_omits_seen_at_in_anonymous_mode(proj, tmp_path, monkeypatch):
     text = cfg.read_text(encoding="utf-8")
     # Hermetic: a fake Freerouting jar guarantees one machine-local install path is detected,
     # whether or not the runner has kicad-cli, Freerouting or other tools with a recorded path.
-    jar = _jar(tmp_path / "freerouting-2.5.0.jar", "2.5.0")
+    jar = _jar(tmp_path / "freerouting-2.6.0.jar", "2.6.0")
     monkeypatch.setenv("FREEROUTING_JAR", str(jar))
     monkeypatch.delenv("OHMAI_FREEROUTING_JAR", raising=False)
     monkeypatch.setenv("OHMAI_ALLOW_UNPINNED", "1")   # the fake jar's sha256 is not the release pin

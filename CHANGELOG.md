@@ -35,6 +35,11 @@ Stabilization release fixing regressions and gaps found in the v0.3.0 review:
 - **Docs & release workflow:** Fixed `handroute.inner.cost` default (`3.0`) and deduplicated `handroute.layer_rules`
   in `docs/LAYOUT.md`, cleaned up `0.3.0` changelog contradictions, fixed stale docstrings, and updated
   `.github/workflows/release.yml` to attach the built wheel to GitHub Releases on `v*` tags.
+- **Freerouting pin bumped to 2.6.0:** `pinned-tools.yaml` now pins the Freerouting 2.6.0 jar
+  (sha256 `a2929fe37767a71d119f52ac99a1615a9aa2b0538742fa514ddafd72a7785729`), still run with JDK 25.
+  `ohmai layout autoroute` no longer passes the deprecated `-mp` flag; the pass count is set with
+  `--router.autorouter.max_passes`, which 2.6.0 recommends. Projects locked to Freerouting 2.5.0 must
+  refresh their lock after `ohmai setup`.
 - **Release tool pins enforced on upgrade:** `ohmai check toolchain` compares Freerouting, JDK, KiCad, and
   easyeda2kicad with `pinned-tools.yaml`, both as installed and as recorded in `toolchain.lock.yaml`. A mismatch
   fails the check (a warning when `OHMAI_ALLOW_UNPINNED=1` or `toolchain.allow_unpinned: true`). A pinned tool
