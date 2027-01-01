@@ -61,5 +61,9 @@ Tests must not need KiCad: use `--netlist` / `opts["netlist"]` with a fixture ne
 - **Date-only & neutral prose**: Use `YYYY-MM-DD` dates without `HH:MM` timestamps, and paraphrase owner decisions in neutral specification prose instead of quoting chat messages verbatim.
 - **No cross-project leakage**: Never reference unrelated projects or files outside this repository.
 
+## Releasing
+See [docs/RELEASING.md](docs/RELEASING.md) for the release branch, version bump locations, required
+reviews, merge, tag and GitHub Release steps.
+
 ## Plugin release work
 Read `INSTALL.md` and `docs/PLUGIN-PACKAGING.md`; package only the allowlisted guidance artifact. Run version/manifest/payload tests and the private-history audit before any approved public release. The compact optional host trigger is `docs/AGENT-NUDGE.md`.
