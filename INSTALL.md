@@ -1,21 +1,21 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 The OhmAI contributors -->
-# Install OhmAI (0.3.1)
+# Install OhmAI (0.3.2)
 
 The agent plugin is **guidance only**. It bundles no CLI, third-party Python code,
 KiCad/pcbnew, Freerouting, EasyEDA/LCSC CAD content or converter. Install the CLI
 and toolchain separately **on the computer that executes checks**. Never label
 ERC/DRC enabled merely because a skill was copied.
 
-This guide targets OhmAI `0.3.1` (tag `v0.3.1`). No marketplace submission is implied.
+This guide targets OhmAI `0.3.2` (tag `v0.3.2`). No marketplace submission is implied.
 
 ## 1. CLI and KiCad (all hosts)
 
 ```sh
 python3 -m venv "$HOME/.local/share/ohmai/venv"
 . "$HOME/.local/share/ohmai/venv/bin/activate"
-# From the release tag (v0.3.1):
-python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.3.1#subdirectory=cli'
+# From the release tag (v0.3.2):
+python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.3.2#subdirectory=cli'
 # Or from a trusted source checkout:
 # python -m pip install ./cli
 
@@ -34,13 +34,33 @@ current. A different OS uses the official KiCad 9 installer. Version locks may
 require exactly 9.0.2. Use `KICAD_CLI` for a non-default executable. Permission or
 network blockers must be reported; never skip verification and call it PASS.
 
+### KiCad extracted outside the system prefix
+
+A KiCad package that was downloaded and extracted into a user directory (instead of installed with the
+system package manager) does not find its own shared libraries. `kicad-cli` then fails to start with
+`error while loading shared libraries`, and OhmAI reports `kicad-cli not found`. Point OhmAI at it and
+expose its libraries, for an extracted tree `<kicad prefix>` whose binaries are in `<kicad prefix>/usr/bin`:
+
+```sh
+export PATH="<kicad prefix>/usr/bin:$PATH"          # or: export KICAD_CLI="<kicad prefix>/usr/bin/kicad-cli"
+export LD_LIBRARY_PATH="<kicad prefix>/usr/lib/x86_64-linux-gnu:<kicad prefix>/usr/lib/x86_64-linux-gnu/kicad${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONPATH="<kicad prefix>/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"   # pcbnew Python
+kicad-cli version
+ohmai doctor
+```
+
+Use `lib/<arch>` for your machine when it is not `x86_64-linux-gnu`. `ohmai doctor` and the `fab-outputs`
+check detect both cases (the pinned `kicad-cli` is not on PATH, or it is found but cannot start because
+`LD_LIBRARY_PATH` is not set) and print the variables to set. Keep a second KiCad build in its own prefix
+and switch by changing these variables; do not mix the libraries of two builds.
+
 ## 2. Build a clean local plugin/marketplace
 
 From the trusted source checkout (CLI dependencies provide YAML/jsonschema):
 
 ```sh
 python scripts/package_plugin.py --output dist/ohmai-marketplace
-python scripts/validate_plugin.py --tag v0.3.1
+python scripts/validate_plugin.py --tag v0.3.2
 python scripts/validate_plugin.py --marketplace dist/ohmai-marketplace
 ```
 
@@ -141,7 +161,7 @@ another user's settings. The plugin adds no credentials, MCP servers or hooks.
 After installing a newer OhmAI, refresh the pinned tools before continuing a project:
 
 ```sh
-python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.3.1#subdirectory=cli'
+python -m pip install 'git+https://github.com/ohmai-pcb/ohmai.git@v0.3.2#subdirectory=cli'
 ohmai setup
 ohmai doctor
 # In an existing project:
