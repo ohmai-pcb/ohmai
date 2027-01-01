@@ -64,6 +64,25 @@ def export_netlist(project: Project, opts: dict | None = None, force: bool = Fal
     return out
 
 
+def export_bom_netlist(project: Project, opts: dict | None = None) -> Path:
+    """XML netlist of the root schematic for BOM comparisons (cached in out/ with the hierarchy digest).
+
+    The s-expression netlist drops symbols with `on_board no`, even when they are `in_bom yes`
+    (loose fuses, harnesses); the XML netlist keeps them and marks them `exclude_from_board`."""
+    out = project.out / "netlist.xml"
+    stamp = out.with_name("netlist.xml.sheets.sha256")
+    digest = hierarchy_digest(project.schematic)
+    stale = (not out.exists() or not stamp.exists()
+             or stamp.read_text(encoding="utf-8").strip() != digest)
+    if stale:
+        r = kicad.run(["sch", "export", "netlist", "--format", "kicadxml", "-o", str(out),
+                       str(project.schematic)], log=project.out / "netlist-xml.log")
+        if kicad.load_failed(r) or not out.exists():
+            raise RuntimeError("XML netlist export failed (see out/netlist-xml.log)")
+        stamp.write_text(hierarchy_digest(project.schematic) + "\n", encoding="utf-8")
+    return out
+
+
 def hierarchy_digest(root_sch: Path) -> str:
     """sha256 over the relative path and content of the root schematic and every sheet reachable from it.
     Changes when any sheet in the hierarchy changes."""

@@ -8,6 +8,7 @@ import csv
 import io
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from ohmai.checks import FAIL, PASS, SKIP, WARN, Result, register
@@ -514,14 +515,24 @@ def bom_vs_netlist(project: Project, rows: list[dict], opts: dict) -> tuple[list
     """Stale-BOM check: every schematic part is in bom.csv and vice versa, with the same MPN (or an approved
     alternate), value, footprint and DNP state. ([differences], note); no netlist -> ([], why not)."""
     from ohmai import kicad
-    from ohmai.checks.schematic import export_netlist
+    from ohmai.checks.schematic import export_bom_netlist, export_netlist
     from ohmai.netlist import load as load_netlist
+    from ohmai.netlist import load_xml
 
     if not opts.get("netlist") and not (kicad.kicad_cli() and project.schematic.is_file()):
         return [], "not compared with the schematic (no kicad-cli; pass --netlist)"
     try:
-        nl = load_netlist(export_netlist(project, opts))
-    except (RuntimeError, FileNotFoundError) as e:
+        if opts.get("netlist"):
+            given = Path(export_netlist(project, opts))
+            head = given.read_text(encoding="utf-8", errors="replace").lstrip()[:200]
+            nl = load_xml(given) if head.startswith("<?xml") or "<export" in head else load_netlist(given)
+        elif kicad.kicad_cli() and project.schematic.is_file():
+            nl = load_xml(export_bom_netlist(project, opts))
+        else:
+            nl = load_netlist(export_netlist(project, opts))
+    except (RuntimeError, FileNotFoundError, ValueError) as e:
+        return [f"schematic netlist for the BOM comparison: {e}"], ""
+    except ET.ParseError as e:
         return [f"schematic netlist for the BOM comparison: {e}"], ""
     comps = {r: c for r, c in nl.comps.items() if not r.startswith("#") and "exclude_from_bom" not in c.get("flags", ())}
     if not comps:
