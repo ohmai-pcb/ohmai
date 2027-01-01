@@ -30,6 +30,26 @@ Pins:
 - jlcparts: a database, not a package. Keep it at `~/.cache/ohmai/jlcparts/cache.sqlite3` or set
   `OHMAI_JLCPARTS_DB`, never under `/tmp`.
 
+### KiCad extracted outside the system prefix
+
+A KiCad package that was downloaded and extracted into a user directory (instead of installed with the
+system package manager) does not find its own shared libraries. `kicad-cli` then fails to start with
+`error while loading shared libraries`, and OhmAI reports `kicad-cli not found`. Point OhmAI at it and
+expose its libraries, for an extracted tree `<kicad prefix>` whose binaries are in `<kicad prefix>/usr/bin`:
+
+```sh
+export PATH="<kicad prefix>/usr/bin:$PATH"          # or: export KICAD_CLI="<kicad prefix>/usr/bin/kicad-cli"
+export LD_LIBRARY_PATH="<kicad prefix>/usr/lib/x86_64-linux-gnu:<kicad prefix>/usr/lib/x86_64-linux-gnu/kicad${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONPATH="<kicad prefix>/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"   # pcbnew Python
+kicad-cli version
+ohmai doctor
+```
+
+Use `lib/<arch>` for your machine when it is not `x86_64-linux-gnu`. `ohmai doctor` and the `fab-outputs`
+check detect both cases (the pinned `kicad-cli` is not on PATH, or it is found but cannot start because
+`LD_LIBRARY_PATH` is not set) and print the variables to set. Keep a second KiCad build in its own prefix
+and switch by changing these variables; do not mix the libraries of two builds.
+
 ## Rules
 - **Do not assume `/tmp` survives.** No venv, database, render or checkout that matters lives there. The
   script refuses `OHMAI_VENV=/tmp/...`. Use `~/ohmai-venv` (shared) or a project `.venv`, and always

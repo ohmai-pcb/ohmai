@@ -117,3 +117,8 @@ hand-placed symbol preservation, and `creepage` PASS/SKIP reporting.
 - Stable template and constraints schema (`ohmai-constraints/v1` frozen), with a migration tool for
   older projects.
 - Docs site, three public example projects taken through bring-up, contributor guide for new checks.
+
+- KiCad floor: KiCad 9.0.2 can hang in the creepage DRC (upstream KiCad issue 21482, fixed in 9.0.8). Raise the
+  KiCad floor to >= 9.0.8 in `pinned-tools.yaml` and the accepted range once projects have moved; the 0.3.2
+  fix of the `3d-models-missing-file` known-bad fixture removes the blocker that kept `ohmai upgrade kicad-app`
+  from moving a project pin to 9.0.9.

@@ -11,7 +11,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](#license)
 [![KiCad 9](https://img.shields.io/badge/KiCad-9.0+-314CB0.svg)](https://www.kicad.org/)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://www.python.org/)
-[![Status: v0.3.1 released, experimental](https://img.shields.io/badge/Status-v0.3.1_released_experimental-orange.svg)](#what-works-today)
+[![Status: v0.3.2 released, experimental](https://img.shields.io/badge/Status-v0.3.2_released_experimental-orange.svg)](#what-works-today)
 
 [**Quickstart**](#quickstart) · [**What Works Today**](#what-works-today) · [**Layout Tools**](#layout-tools) · [**The 12 Phases**](#the-12-phases) · [**CLI Reference**](#cli-overview) · [**Pinned Tools**](#pinned-tools)
 
@@ -19,14 +19,14 @@
 
 **OhmAI** gives your coding agent (Cursor, Claude Code, Codex, or any LLM with shell access) a **12-phase hardware engineering harness (`skill/`)** backed by a **deterministic verification CLI (`ohmai`)** for **KiCad 9**. Your agent cites datasheet pages, generates schematics, cross-checks BOMs against `jlcparts`, runs `kicad-cli` ERC/DRC and layout helpers, and pauses at every gate for **independent review** and **your sign-off**.
 
-> **Status: [v0.3.1](https://github.com/ohmai-pcb/ohmai/releases/tag/v0.3.1) released (experimental / early-stage).** Adds layout autonomy (`why-blocked`, `escape-plan`, `reroute-region`, `plane-layers`, `layer-rules`), `layout silk`, tracked project 3D models & `3d-models` check, multi-unit schematic build, and fix-first review gates. [pico-k](https://github.com/ohmai-pcb/pico-k) is a public example design (pre-fab). Plugin/skill install: [INSTALL.md](INSTALL.md) (guidance only; external tools are separate). See [ROADMAP](docs/ROADMAP.md).
+> **Status: [v0.3.2](https://github.com/ohmai-pcb/ohmai/releases/tag/v0.3.2) released (experimental / early-stage).** Adds layout autonomy (`why-blocked`, `escape-plan`, `reroute-region`, `plane-layers`, `layer-rules`), `layout silk`, tracked project 3D models & `3d-models` check, multi-unit schematic build, and fix-first review gates. [pico-k](https://github.com/ohmai-pcb/pico-k) is a public example design (pre-fab). Plugin/skill install: [INSTALL.md](INSTALL.md) (guidance only; external tools are separate). See [ROADMAP](docs/ROADMAP.md).
 
 ## Quickstart
 
 **Requirements:** Python ≥ 3.10, git, and KiCad 9.0.x (`kicad-cli` on `PATH`; tested with 9.0.2; checks `SKIP` without it). External pinned tools: Freerouting 2.6.0 (jar + JDK 25) and easyeda2kicad 1.0.1, plus optional `rsvg-convert` and a local `jlcparts` SQLite DB. Shared/ephemeral boxes: see [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md).
 
 ```bash
-pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.3.1#subdirectory=cli"   # latest release (v0.3.1); or from a checkout:
+pip install "git+https://github.com/ohmai-pcb/ohmai.git@v0.3.2#subdirectory=cli"   # latest release (v0.3.2); or from a checkout:
 # git clone https://github.com/ohmai-pcb/ohmai.git && cd ohmai && pip install -e "cli[dev,layout]"
 ohmai setup                            # install this release's pinned tools (no prompts)
 ohmai skill install                    # copies skill/ to ~/.cursor/skills/ohmai (--dest for other agents)
@@ -35,7 +35,7 @@ ohmai new ~/hw/my-board --anonymous --idea "A solar-powered USB-C charger for 2 
 cd ~/hw/my-board && ohmai status && ohmai check current
 ```
 
-Upgrading an existing install: `pip install ...@v0.3.1`, then `ohmai setup`, `ohmai doctor`, and in an existing project `ohmai lock`. See [INSTALL.md](INSTALL.md#upgrading-ohmai).
+Upgrading an existing install: `pip install ...@v0.3.2`, then `ohmai setup`, `ohmai doctor`, and in an existing project `ohmai lock`. See [INSTALL.md](INSTALL.md#upgrading-ohmai).
 
 Then tell your agent: *"My idea is a solar-powered USB-C charger for 2 phones, use OhmAI to make it."* The agent follows [`skill/SKILL.md`](skill/SKILL.md).
 
@@ -66,7 +66,7 @@ OhmAI does **not** make an LLM an autonomous senior hardware engineer. Instead, 
 </details>
 
 <details id="what-works-today">
-<summary><b>What works today vs. current limitations (v0.3.1)</b></summary>
+<summary><b>What works today vs. current limitations (v0.3.2)</b></summary>
 
 ### Works well today
 
@@ -189,6 +189,13 @@ Each ohmai release ships `pinned-tools.yaml` with the exact external tool versio
 | easyeda2kicad | 1.0.1 (PyPI, AGPL-3.0, subprocess only) |
 
 A project's `toolchain.lock.yaml` is separate: it records the tools that design was built with. Before tagging a release, bump the pins and re-run the suite plus the Freerouting smoke test (see [docs/TESTING.md](docs/TESTING.md)).
+
+</details>
+
+<details id="releasing">
+<summary><b>Releasing OhmAI</b></summary>
+
+How OhmAI itself is updated and released (release branch, version bump, required CI, leak review and independent review by a different model, merge, tag and GitHub Release) is described in [docs/RELEASING.md](docs/RELEASING.md). To upgrade an installed copy, see [INSTALL.md](INSTALL.md#upgrading-ohmai).
 
 </details>
 

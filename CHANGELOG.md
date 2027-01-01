@@ -4,6 +4,36 @@
 
 Historical internal project names are anonymized aliases, not public repositories.
 
+## 0.3.2 (2027-01-01)
+
+Patch release fixing tool bugs found while finishing board projects:
+
+- **`bom-lock` counts off-board BOM parts:** the schematic comparison now reads the KiCad XML netlist, which
+  keeps symbols marked `on_board no` but `in_bom yes` (loose fuses, harness parts). Parts are filtered on
+  `exclude_from_bom`, not on `exclude_from_board`. Projects that moved such parts to a separate list because
+  `bom-lock` reported them as missing from the schematic can list them in `bom/bom.csv` again.
+- **Netlist cache:** the cached netlists in `out/` are keyed by a content hash of every sheet in the hierarchy,
+  so a change on a sub-sheet is picked up even when the root schematic is older than the cache. Regression tests
+  cover a sub-sheet change with an older root and a missing stamp file.
+- **Fab Gerber export:** `fab-outputs` and `ohmai release` plot only the fabrication layer set (all copper
+  layers, F/B mask, F/B paste, F/B silkscreen, Edge.Cuts), regardless of the layers enabled in the board plot
+  settings, and write separate PTH and NPTH drill files.
+- **jlcparts lock check:** the database content sha256 decides the result. A restored cache whose sha256 matches
+  the lock passes even when its modification-time label (`db-<date>`) differs; a different content hash is a
+  warning. `ohmai upgrade jlcparts` writes the lock through the same entry builder as `ohmai lock`, so
+  `anonymous: true` projects get no `seen_at` path (covered by a regression test).
+- **`3d-models-missing-file` known-bad fixture:** the clean twin now uses a STEP file with a real solid instead
+  of an empty placeholder, which KiCad 9.0.9 does not draw, so the case is caught on 9.0.2 and 9.0.9 and
+  `ohmai upgrade kicad-app 9.0.9` is no longer blocked by it. When `kicad-cli pcb render` cannot load its 3D
+  model loader plugins (for example the system plugin directory holds plugins of another KiCad build), the
+  render comparison is skipped with a note instead of failing; missing model files are still reported.
+- **KiCad setup diagnostics:** `ohmai doctor` and the `fab-outputs` check say what to set when the pinned
+  `kicad-cli` is not on PATH, or is found but cannot start because `LD_LIBRARY_PATH` is not set for a KiCad
+  extracted outside the system prefix. `INSTALL.md` and `docs/TOOLCHAIN.md` describe that setup.
+- **Release process:** new `docs/RELEASING.md` describes how OhmAI itself is updated and released, linked from
+  `README.md` and `AGENTS.md`.
+- **Roadmap:** recorded raising the KiCad floor to >= 9.0.8 (creepage DRC hang on 9.0.2, upstream issue 21482).
+
 ## 0.3.1 (2026-12-24)
 
 Stabilization release fixing regressions and gaps found in the v0.3.0 review:

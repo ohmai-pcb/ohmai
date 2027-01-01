@@ -14,7 +14,9 @@ def fab_outputs(project: Project, opts: dict) -> Result:
     from ohmai.release import export_fab
 
     if not kicad.kicad_cli():
-        return Result("fab-outputs", SKIP, "kicad-cli not found")
+        from ohmai.release import kicad_setup_hint
+
+        return Result("fab-outputs", SKIP, kicad_setup_hint())
     if not project.pcb.is_file():
         return Result("fab-outputs", FAIL, f"{project.pcb} not found")
     problems = export_fab(project, project.out / "fab-preview")

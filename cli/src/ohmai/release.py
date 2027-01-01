@@ -25,6 +25,40 @@ def _git(project: Project, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(project.root), *args], capture_output=True, text=True)
 
 
+FAB_LAYERS_TAIL = ("F.Mask", "B.Mask", "F.Paste", "B.Paste", "F.Silkscreen", "B.Silkscreen", "Edge.Cuts")
+
+
+def copper_layers(pcb: Path) -> list[str]:
+    """Copper layer names of a board, front to back (F.Cu, In1.Cu, ..., B.Cu). Defaults to a 2-layer board."""
+    try:
+        from ohmai.sexp import find, parse
+
+        root = parse(pcb.read_text(encoding="utf-8"))
+        layers = next(iter(find(root, "layers")), None)
+    except Exception:  # noqa: BLE001 (unreadable board: kicad-cli reports it)
+        layers = None
+    names = []
+    for entry in layers or []:
+        if isinstance(entry, list) and len(entry) >= 2 and str(entry[1]).endswith(".Cu"):
+            names.append(str(entry[1]))
+    inner = sorted((n for n in names if n.startswith("In")),
+                   key=lambda n: int(re.sub(r"\D", "", n) or 0))
+    out = (["F.Cu"] if "F.Cu" in names or not names else []) + inner
+    out += ["B.Cu"] if "B.Cu" in names or not names else []
+    return out
+
+
+def fab_layers(pcb: Path) -> list[str]:
+    """The fabrication layer set: every copper layer, F/B mask, F/B paste, F/B silk and Edge.Cuts."""
+    return [*copper_layers(pcb), *FAB_LAYERS_TAIL]
+
+
+def kicad_setup_hint() -> str:
+    """'kicad-cli not found', plus what to set when the pinned KiCad is not on PATH or cannot start."""
+    problem = kicad.setup_problem()
+    return f"kicad-cli not found: {problem}" if problem else "kicad-cli not found"
+
+
 def export_fab(project: Project, dest: Path) -> list[str]:
     """Gerbers, drill, PnP, schematic PDF, BOM copy into dest. Returns problems (empty = ok)."""
     problems = []
@@ -33,8 +67,10 @@ def export_fab(project: Project, dest: Path) -> list[str]:
     logs = dest / "logs"
     pcb, sch = str(project.pcb), str(project.schematic)
     steps = [
-        ("gerbers", ["pcb", "export", "gerbers", "-o", str(dest / "gerbers") + "/", pcb]),
-        ("drill", ["pcb", "export", "drill", "--generate-map", "-o", str(dest / "gerbers") + "/", pcb]),
+        ("gerbers", ["pcb", "export", "gerbers", "--layers", ",".join(fab_layers(project.pcb)),
+                     "-o", str(dest / "gerbers") + "/", pcb]),
+        ("drill", ["pcb", "export", "drill", "--excellon-separate-th", "--generate-map",
+                   "-o", str(dest / "gerbers") + "/", pcb]),
         ("pnp", ["pcb", "export", "pos", "--format", "csv", "--units", "mm", "-o", str(dest / "pnp.csv"), pcb]),
         ("schematic-pdf", ["sch", "export", "pdf", "-o", str(dest / "schematic.pdf"), sch]),
         ("assembly-pdf", ["pcb", "export", "pdf", "--layers", "F.Fab,Edge.Cuts", "-o",
@@ -72,7 +108,7 @@ def release(project: Project, rev: str, dry_run: bool, tag: bool, force: bool) -
     if _git(project, "rev-parse", "-q", "--verify", f"refs/tags/{rev}").returncode == 0:
         problems.append(f"tag {rev} already exists")
     if not kicad.kicad_cli():
-        problems.append("kicad-cli not found")
+        problems.append(kicad_setup_hint())
     for name in PREFLIGHT:
         r = run(project, name, {})
         print(f"  {r.status:5} {name:10} {r.summary}")

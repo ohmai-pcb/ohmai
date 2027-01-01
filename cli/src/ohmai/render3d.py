@@ -109,10 +109,22 @@ def referenced_models(project: Project) -> tuple[int, int]:
     return refs, ok
 
 
+_PLUGIN_LOAD_FAILED = "failed to load shared library"
+_last_render_log = ""
+
+
 def _render(exe: str, pcb: Path, out: Path) -> bool:
+    global _last_render_log
     r = subprocess.run([exe, "pcb", "render", "--width", "800", "--height", "500", "-o", str(out), str(pcb)],
                        capture_output=True, text=True, timeout=600, cwd=str(pcb.parent))
+    _last_render_log = (r.stdout or "") + (r.stderr or "")
     return r.returncode == 0 and out.is_file()
+
+
+def loader_failed_to_load() -> bool:
+    """True when the last render could not load a 3D loader plugin (for example the system plugin directory holds
+    plugins of another KiCad build, which then draw no bodies although the model files exist)."""
+    return _PLUGIN_LOAD_FAILED in _last_render_log.lower() and "plugin" in _last_render_log.lower()
 
 
 def render_bodies(project: Project) -> tuple[str, str]:
@@ -134,6 +146,10 @@ def render_bodies(project: Project) -> tuple[str, str]:
         a, b = tmp / "with.png", tmp / "without.png"
         if not _render(exe, project.pcb, a):
             return "error", "kicad-cli pcb render failed (see kicad-cli output)"
+        if loader_failed_to_load():
+            return "skip", ("kicad-cli could not load its 3D model loader plugins (it loads them from the system "
+                            "plugin directory, which holds plugins of another KiCad build); body coverage not "
+                            "checked by rendering, model files are still checked")
         nomod = tmp / "nomod" / hw.name
         shutil.copytree(hw, nomod, ignore=shutil.ignore_patterns("*-backups", "*.bak", "*.bak-*"))
         target = nomod / project.pcb.name

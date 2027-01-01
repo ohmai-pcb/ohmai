@@ -82,3 +82,35 @@ def parse_value(v: str) -> float | None:
         return float(num) * _SI.get(m.group(2), 1.0)
     except ValueError:
         return None
+
+
+def load_xml(path: Path) -> Netlist:
+    """Read a KiCad XML netlist (kicad-cli sch export netlist --format kicadxml).
+
+    Unlike the s-expression netlist, the XML netlist keeps symbols that are excluded from the board
+    (`on_board no`) but still in the BOM, such as loose fuses or harness parts."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(Path(path)).getroot()
+    nl = Netlist()
+    for c in root.iter("comp"):
+        ref = c.get("ref", "")
+        ls = c.find("libsource")
+        lib = ls.get("lib", "") if ls is not None else ""
+        part = ls.get("part", "") if ls is not None else ""
+        fields = {f.get("name", ""): (f.text or "") for f in c.findall("fields/field")}
+        flags = {p.get("name", "") for p in c.findall("property") if p.get("value") is None}
+        val = c.find("value")
+        fp = c.find("footprint")
+        sp = c.find("sheetpath")
+        nl.comps[ref] = {"value": (val.text or "") if val is not None else "",
+                         "part": f"{lib}:{part}" if lib else part, "fields": fields,
+                         "footprint": (fp.text or "") if fp is not None else "", "flags": flags,
+                         "sheet": sp.get("names", "/") if sp is not None else "/"}
+    for n in root.iter("net"):
+        name = n.get("name", "")
+        nodes = {f"{nd.get('ref')}.{nd.get('pin')}" for nd in n.findall("node")}
+        for key in nodes:
+            nl.where[key] = name
+        nl.nets[name] = nodes
+    return nl

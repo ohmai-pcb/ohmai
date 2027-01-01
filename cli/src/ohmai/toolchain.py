@@ -462,6 +462,17 @@ def verify_entry(name: str, want: dict, found: Found | None) -> tuple[str, str]:
     if found is None:
         return "FAIL", f"{name}: locked {v}, not installed{hint}"
     is_jlc_db = name == "jlcparts" and (str(found["version"]).startswith("db-") or str(v).startswith("db-"))
+    if (is_jlc_db and str(found["version"]).startswith("db-") and str(v).startswith("db-")
+            and want.get("sha256") and found.get("sha256")):
+        # the db-<date> label is only the file modification date; the content hash decides
+        if want["sha256"] == found["sha256"]:
+            note = "" if str(found["version"]) == str(v) else (
+                f" (content hash matches the lock; the file date label {found['version']} differs from {v}, "
+                "which only reflects when the cache file was written or restored)")
+            return "PASS", f"{name} {v} = lock{note}"
+        return "WARN", (f"{name}: installed database has a different content hash ({found['sha256'][:12]}) than the "
+                        f"locked {v} ({want['sha256'][:12]}); parts search results may differ from the locked "
+                        "database. Use OHMAI_JLCPARTS_DB=<that cache.sqlite3> or refresh with ohmai upgrade jlcparts")
     if str(found["version"]) != str(v):
         if is_jlc_db:
             # the database version is the download date of cache.sqlite3; a newer download is not a design change

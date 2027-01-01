@@ -439,8 +439,21 @@ def check_all(cwd: Path | None = None, *, data: dict | None = None,
 
     pin = tool_pin("kicad", data)
     ov = override(KICAD)
-    ver = ov[0] if ov else detect_kicad()[0]
-    out.append(check_one(KICAD, pin, ver, allow=allow))
+    exe = None
+    if ov:
+        ver = ov[0]
+    else:
+        ver, exe = detect_kicad()
+    res = check_one(KICAD, pin, ver, allow=allow)
+    if not ov and ver is None:
+        from ohmai import kicad
+
+        problem = kicad.setup_problem()
+        if problem and (exe or "not found on PATH" in problem):
+            import dataclasses
+
+            res = dataclasses.replace(res, message=res.message + f". KiCad setup: {problem}")
+    out.append(res)
 
     pin = tool_pin("freerouting", data)
     ov = override(FREEROUTING)
